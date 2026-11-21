@@ -428,6 +428,7 @@ def patch(tree, c):
     bundled_strings(tree)
     ui_texts(tree)
     save_folders(tree)
+    mention_all(tree)
 
 
 # --- the server's edges -------------------------------------------------------
@@ -7574,6 +7575,7 @@ def verify(tree, c):
     verify_bundled_strings(tree)
     verify_ui_texts(tree)
     verify_save_folders(tree)
+    verify_mention_all(tree)
 
 
 
@@ -13608,6 +13610,470 @@ def verify_maps(tree):
         text = p.read_text(encoding="utf-8", errors="replace")
         if GOOGLE_MAPS_PACKAGE in text or "GoogleMapsProvider" in text:
             raise PatchError(f"{p.relative_to(tree.root)}: Google's maps are still used")
+
+
+# --- "@all" in groups -----------------------------------------------------------
+# Task 119 of the server repository (ADR 0076): "@all" in a group or a
+# supergroup mentions every member, as a mention by name does. The server
+# makes the entity, the mentions and the pushes; the client offers the text,
+# lets an admin forbid it and says why it was refused. Upstream (7be672ea):
+# - chatBannedRights (TLRPC.java 208-336) reads its flags into fields and
+#   builds them again from the fields when it is sent (322-333), so a flag it
+#   does not know is lost. The server's flags.31 mention_all forbids "@all";
+#   flags.30 mention_all_known tells the server that the client sends
+#   flags.31 knowingly, so that a client without this edit, which always
+#   sends it unset, does not clear the restriction. The marker goes on every
+#   rights the client sends, in one place, serializeToStream; it never comes
+#   from the server, and it is dropped when a copy the app stored is read.
+# - The screens copy the rights field by field: the group's defaults
+#   (ChatUsersActivity 289-311), a member's exceptions and the defaults they
+#   start from (ChatRightsEditActivity 403-505), the restriction of
+#   "delete and ban" (DeleteMessagesBottomSheet 352-414, 538-560); and they
+#   see a change by ChatObject.getBannedRightsString (2357-2384). Each copies
+#   mention_all too. Rights made empty or a ban from scratch (unban, kick)
+#   lift or impose everything and stay as they are.
+# - The creator and the admins are not bound by default restrictions
+#   (ChatObject.canUserDoAction 1918-1948: admin_rights set, a right that is
+#   not an admin's one is allowed), so "only admins" is the default restriction.
+# - The hints after "@" (MentionsAdapter.searchUsernameOrHashtag 954-1640) are
+#   users and chats only, and a chosen one is inserted by ChatActivity
+#   (7332-7406). The first row of the chat's own input becomes "@all" with
+#   the group's avatar where the server takes it: a group or a supergroup,
+#   not a channel, a monoforum or the comments of a channel post (ChatActivity
+#   isComments, 10632; a reply to the post's copy in the discussion group is a
+#   comment too), for a user it does not refuse, and in a supergroup of at most
+#   pluma_mention_all_max_members members (the app config; the server refuses
+#   "@all" in a larger one). Choosing it inserts the text "@all ".
+# - A tap on a mention opens the username (ChatActivity 37215-37216); there is
+#   no user "all" (a username has at least 5 characters), so a tap on "@all"
+#   does nothing instead of "not found".
+# - A refused send of the family CHAT_SEND_*_FORBIDDEN shows its text in a
+#   bulletin, and an unknown one shows the raw error (AlertsCreator 524-558);
+#   a refused edit shows a generic error (494-500). CHAT_SEND_MENTION_ALL_FORBIDDEN
+#   gets its own text in both.
+# - The Permissions screen gets the row "Mention Everyone (@all)" after "Pin
+#   messages" in the group's defaults (ChatUsersActivity) and in a member's
+#   exceptions (ChatRightsEditActivity, TYPE_BANNED); the count of allowed
+#   rights on the group's screen (ChatEditActivity 2433-2456) counts it.
+# The texts are keys of the language pack in every language the app bundles;
+# the server's pack has them in all of its languages (own.json).
+TLRPC_JAVA = f"{JAVA}/tgnet/TLRPC.java"
+MENTION_CELL = f"{JAVA}/ui/Cells/MentionCell.java"
+ALERTS_CREATOR = f"{JAVA}/ui/Components/AlertsCreator.java"
+CHAT_USERS_ACTIVITY = f"{JAVA}/ui/ChatUsersActivity.java"
+CHAT_EDIT_ACTIVITY = f"{JAVA}/ui/ChatEditActivity.java"
+CHAT_RIGHTS_EDIT_ACTIVITY = f"{JAVA}/ui/ChatRightsEditActivity.java"
+DELETE_MESSAGES_SHEET = f"{JAVA}/ui/Components/DeleteMessagesBottomSheet.java"
+MENTION_ALL_TEXTS = {
+    "PlumaMentionAll": {
+        "values": "Mention everyone",
+        "values-ar": "إشارة إلى الجميع",
+        "values-de": "Alle erwähnen",
+        "values-es": "Mencionar a todos",
+        "values-it": "Menziona tutti",
+        "values-ko": "모두 언급",
+        "values-nl": "Iedereen noemen",
+        "values-pt-rBR": "Mencionar todos",
+        "values-ru": "Упомянуть всех",
+        "values-uk": "Згадати всіх",
+    },
+    "PlumaMentionAllRight": {
+        "values": "Mention Everyone (@all)",
+        "values-ar": "الإشارة إلى الجميع (@all)",
+        "values-de": "Alle erwähnen (@all)",
+        "values-es": "Mencionar a todos (@all)",
+        "values-it": "Menzionare tutti (@all)",
+        "values-ko": "모두 언급 (@all)",
+        "values-nl": "Iedereen noemen (@all)",
+        "values-pt-rBR": "Mencionar todos (@all)",
+        "values-ru": "Упоминание всех (@all)",
+        "values-uk": "Згадування всіх (@all)",
+    },
+    "PlumaMentionAllForbidden": {
+        "values": "Only admins can mention everyone in this group.",
+        "values-ar": "يمكن للمشرفين فقط الإشارة إلى الجميع في هذه المجموعة.",
+        "values-de": "Nur Admins können in dieser Gruppe alle erwähnen.",
+        "values-es": "Solo los administradores pueden mencionar a todos en este grupo.",
+        "values-it": "Solo gli amministratori possono menzionare tutti in questo gruppo.",
+        "values-ko": "이 그룹에서는 관리자만 모두를 언급할 수 있습니다.",
+        "values-nl": "Alleen beheerders kunnen iedereen in deze groep noemen.",
+        "values-pt-rBR": "Somente administradores podem mencionar todos neste grupo.",
+        "values-ru": "Упоминать всех в этой группе могут только админы.",
+        "values-uk": "Згадувати всіх у цій групі можуть лише адміністратори.",
+    },
+}
+MENTION_ALL_ERROR = "CHAT_SEND_MENTION_ALL_FORBIDDEN"
+MENTION_ALL_CONFIG = "pluma_mention_all_max_members"
+# The server's limit (pkg/mentionall.MaxMembers), until the app config gives it.
+MENTION_ALL_MAX_MEMBERS = 10000
+MENTION_ALL_HELPER = (
+    "    // pluma: whether the user may write \"@all\" in the group (task 119 of the server repository, ADR 0076):\n"
+    "    // the creator and the admins always, as default restrictions do not bind them (canUserDoAction), a\n"
+    "    // member unless the group's defaults or the member's own exceptions forbid it.\n"
+    "    public static boolean plumaCanMentionAll(TLRPC.Chat chat) {\n"
+    "        if (chat == null) {\n"
+    "            return false;\n"
+    "        }\n"
+    "        if (chat.creator || chat.admin_rights != null) {\n"
+    "            return true;\n"
+    "        }\n"
+    "        if (chat.banned_rights != null && chat.banned_rights.mention_all) {\n"
+    "            return false;\n"
+    "        }\n"
+    "        return chat.default_banned_rights == null || !chat.default_banned_rights.mention_all;\n"
+    "    }\n"
+    "\n"
+)
+MENTION_ALL_ROW = (
+    "    // pluma: the first row of the hints after \"@\" is \"@all\", mention everyone (task 119 of the server\n"
+    "    // repository, ADR 0076). Only in the chat's own input of a group or a supergroup where the server\n"
+    "    // takes it: not a channel, a monoforum, the comments of a channel post or a reply to the post's copy\n"
+    "    // in the discussion group; for a user it does not refuse; in a supergroup of at most\n"
+    "    // pluma_mention_all_max_members members.\n"
+    "    public static final class PlumaMentionAll extends TLObject {\n"
+    "        public final TLRPC.Chat chat;\n"
+    "\n"
+    "        PlumaMentionAll(TLRPC.Chat chat) {\n"
+    "            this.chat = chat;\n"
+    "        }\n"
+    "    }\n"
+    "\n"
+    "    private boolean plumaMentionAll(TLRPC.Chat chat, String query, boolean usernameOnly, boolean forSearch) {\n"
+    "        if (parentFragment == null || usernameOnly || forSearch || searchInDialogs || chat == null || !\"all\".startsWith(query)) {\n"
+    "            return false;\n"
+    "        }\n"
+    "        if (ChatObject.isChannel(chat) && !chat.megagroup || ChatObject.isCommunity(chat) || ChatObject.isMonoForum(chat)\n"
+    "                || !ChatObject.plumaCanMentionAll(chat) || parentFragment.isComments) {\n"
+    "            return false;\n"
+    "        }\n"
+    "        MessageObject reply = parentFragment.getReplyMessage();\n"
+    "        if (reply != null && reply.messageOwner != null && reply.messageOwner.fwd_from != null\n"
+    "                && reply.messageOwner.fwd_from.channel_post != 0 && ChatObject.isDiscussionGroup(currentAccount, chat.id)) {\n"
+    "            return false;\n"
+    "        }\n"
+    "        if (ChatObject.isChannel(chat)) {\n"
+    "            int count = Math.max(chat.participants_count, info != null ? info.participants_count : 0);\n"
+    "            return count <= MessagesController.getInstance(currentAccount).config.plumaMentionAllMaxMembers.get();\n"
+    "        }\n"
+    "        return true;\n"
+    "    }\n"
+    "\n"
+)
+MENTION_ALL_EDITS = (
+    # The flag and its marker.
+    (TLRPC_JAVA,
+     "        public boolean manage_linked_peers;\n"
+     "        public int until_date;\n",
+     "        public boolean manage_linked_peers;\n"
+     "        public boolean mention_all; // pluma: flags.31, \"@all\" is forbidden (task 119 of the server repository)\n"
+     "        public int until_date;\n"),
+    (TLRPC_JAVA,
+     "            manage_linked_peers = hasFlag(flags, FLAG_28);\n"
+     "            if (send_media) {\n",
+     "            manage_linked_peers = hasFlag(flags, FLAG_28);\n"
+     "            flags &= ~FLAG_30; // pluma: mention_all_known goes only to the server, a stored copy may have it\n"
+     "            mention_all = hasFlag(flags, FLAG_31);\n"
+     "            if (send_media) {\n"),
+    (TLRPC_JAVA,
+     "            flags = setFlag(flags, FLAG_28, manage_linked_peers);\n"
+     "            stream.writeInt32(flags);\n",
+     "            flags = setFlag(flags, FLAG_28, manage_linked_peers);\n"
+     "            flags = setFlag(flags, FLAG_31, mention_all);\n"
+     "            // pluma: mention_all_known (flags.30) on all rights the client sends: the server takes flags.31\n"
+     "            // from them, and keeps its own for a client that does not know the flag (ADR 0076).\n"
+     "            stream.writeInt32(flags | FLAG_30);\n"),
+    (CHAT_OBJECT,
+     "        currentBannedRights += bannedRights.manage_linked_peers ? 1 : 0;\n"
+     "        currentBannedRights += bannedRights.until_date;\n",
+     "        currentBannedRights += bannedRights.manage_linked_peers ? 1 : 0;\n"
+     "        currentBannedRights += bannedRights.mention_all ? 1 : 0; // pluma: \"@all\" (task 119)\n"
+     "        currentBannedRights += bannedRights.until_date;\n"),
+    (CHAT_OBJECT,
+     "    public static String getBannedRightsString(TLRPC.TL_chatBannedRights bannedRights) {\n",
+     MENTION_ALL_HELPER
+     + "    public static String getBannedRightsString(TLRPC.TL_chatBannedRights bannedRights) {\n"),
+    (APP_GLOBAL_CONFIG,
+     '    public final ConfigInt contactNoteLengthLimit = ofInt("contact_note_length_limit", 128);\n',
+     '    public final ConfigInt contactNoteLengthLimit = ofInt("contact_note_length_limit", 128);\n'
+     "\n"
+     "    // pluma: the largest supergroup the server takes \"@all\" in (task 119 of the server repository).\n"
+     f'    public final ConfigInt plumaMentionAllMaxMembers = ofInt("{MENTION_ALL_CONFIG}", {MENTION_ALL_MAX_MEMBERS});\n'),
+    # The row of the hints.
+    (MENTIONS_ADAPTER,
+     "    public static class EphemeralCommand {\n",
+     MENTION_ALL_ROW
+     + "    public static class EphemeralCommand {\n"),
+    (MENTIONS_ADAPTER,
+     "            });\n"
+     "            searchResultHashtags = null;\n"
+     "            stickers = null;\n"
+     "            quickReplies = null;\n",
+     "            });\n"
+     "            if (plumaMentionAll(chat, usernameString, usernameOnly, forSearch)) {\n"
+     "                newResult.add(0, new PlumaMentionAll(chat)); // pluma: \"@all\" first (task 119)\n"
+     "            }\n"
+     "            searchResultHashtags = null;\n"
+     "            stickers = null;\n"
+     "            quickReplies = null;\n"),
+    (MENTIONS_ADAPTER,
+     "                } else if (object instanceof TLRPC.Chat) {\n"
+     "                    cell.setChat((TLRPC.Chat) object);\n"
+     "                }\n",
+     "                } else if (object instanceof TLRPC.Chat) {\n"
+     "                    cell.setChat((TLRPC.Chat) object);\n"
+     "                } else if (object instanceof PlumaMentionAll) {\n"
+     "                    cell.setPlumaMentionAll(((PlumaMentionAll) object).chat);\n"
+     "                }\n"),
+    (MENTION_CELL,
+     "    public void setText(String text) {\n",
+     "    // pluma: the row \"@all\" of the hints (task 119): the group's avatar, \"Mention everyone\" and \"@all\".\n"
+     "    public void setPlumaMentionAll(TLRPC.Chat chat) {\n"
+     "        setChat(chat);\n"
+     "        nameTextView.setText(org.telegram.messenger.LocaleController.getString(R.string.PlumaMentionAll));\n"
+     "        usernameTextView.setText(\"@all\");\n"
+     "    }\n"
+     "\n"
+     "    public void setText(String text) {\n"),
+    (CHAT_ACTIVITY,
+     "            } else if (object instanceof TLRPC.Chat) {\n"
+     "                TLRPC.Chat chat = (TLRPC.Chat) object;\n"
+     "                if (searchingForUser && searchContainer != null && searchContainer.getVisibility() == View.VISIBLE) {\n",
+     "            } else if (object instanceof MentionsAdapter.PlumaMentionAll) {\n"
+     "                chatActivityEnterView.replaceWithText(start, len, \"@all \", false); // pluma: the text, no user (task 119)\n"
+     "            } else if (object instanceof TLRPC.Chat) {\n"
+     "                TLRPC.Chat chat = (TLRPC.Chat) object;\n"
+     "                if (searchingForUser && searchContainer != null && searchContainer.getVisibility() == View.VISIBLE) {\n"),
+    # A tap on "@all".
+    (CHAT_ACTIVITY,
+     "                } else if (str.startsWith(\"@\")) {\n"
+     "                    getMessagesController().openByUserName(username, ChatActivity.this, 0, makeProgressForLink(cell, url));\n",
+     "                } else if (str.startsWith(\"@\") && \"all\".equals(username)) {\n"
+     "                    // pluma: \"@all\" mentions everyone (task 119); there is no user to open.\n"
+     "                } else if (str.startsWith(\"@\")) {\n"
+     "                    getMessagesController().openByUserName(username, ChatActivity.this, 0, makeProgressForLink(cell, url));\n"),
+    # The error.
+    (ALERTS_CREATOR,
+     "                        errorText = ChatObject.getRestrictedErrorText(chat, ChatObject.ACTION_SEND_POLLS);\n"
+     "                        break;\n",
+     "                        errorText = ChatObject.getRestrictedErrorText(chat, ChatObject.ACTION_SEND_POLLS);\n"
+     "                        break;\n"
+     f'                    case "{MENTION_ALL_ERROR}": // pluma: "@all" (task 119)\n'
+     "                        errorText = LocaleController.getString(R.string.PlumaMentionAllForbidden);\n"
+     "                        break;\n"),
+    (ALERTS_CREATOR,
+     "            if (!error.text.equals(\"MESSAGE_NOT_MODIFIED\")) {\n"
+     "                if (fragment != null) {\n"
+     "                    showSimpleAlert(fragment, LocaleController.getString(R.string.EditMessageError));\n"
+     "                } else {\n"
+     "                    showSimpleToast(null, LocaleController.getString(R.string.EditMessageError));\n"
+     "                }\n",
+     "            if (!error.text.equals(\"MESSAGE_NOT_MODIFIED\")) {\n"
+     "                // pluma: an edit that adds \"@all\" is refused like a send (task 119)\n"
+     f'                String text = LocaleController.getString("{MENTION_ALL_ERROR}".equals(error.text) ? R.string.PlumaMentionAllForbidden : R.string.EditMessageError);\n'
+     "                if (fragment != null) {\n"
+     "                    showSimpleAlert(fragment, text);\n"
+     "                } else {\n"
+     "                    showSimpleToast(null, text);\n"
+     "                }\n"),
+    # The group's defaults.
+    (CHAT_USERS_ACTIVITY,
+     "    private int editTagRow;\n",
+     "    private int editTagRow;\n"
+     "    private int plumaMentionAllRow; // pluma: \"@all\" (task 119)\n"),
+    (CHAT_USERS_ACTIVITY,
+     "        editTagRow = -1;\n",
+     "        editTagRow = -1;\n"
+     "        plumaMentionAllRow = -1;\n"),
+    (CHAT_USERS_ACTIVITY,
+     "                pinMessagesRow = rowCount++;\n"
+     "                editTagRow = rowCount++;\n",
+     "                pinMessagesRow = rowCount++;\n"
+     "                plumaMentionAllRow = rowCount++;\n"
+     "                editTagRow = rowCount++;\n"),
+    (CHAT_USERS_ACTIVITY,
+     "            defaultBannedRights.manage_linked_peers = currentChat.default_banned_rights.manage_linked_peers;\n",
+     "            defaultBannedRights.manage_linked_peers = currentChat.default_banned_rights.manage_linked_peers;\n"
+     "            defaultBannedRights.mention_all = currentChat.default_banned_rights.mention_all;\n"),
+    (CHAT_USERS_ACTIVITY,
+     "                    } else if (position == editTagRow) {\n"
+     "                        defaultBannedRights.edit_rank = !defaultBannedRights.edit_rank;\n",
+     "                    } else if (position == plumaMentionAllRow) {\n"
+     "                        defaultBannedRights.mention_all = !defaultBannedRights.mention_all;\n"
+     "                    } else if (position == editTagRow) {\n"
+     "                        defaultBannedRights.edit_rank = !defaultBannedRights.edit_rank;\n"),
+    (CHAT_USERS_ACTIVITY,
+     "                    } else if (position == editTagRow) {\n"
+     "                        checkCell.setTextAndCheck(getString(R.string.UserRestrictionsEditTags), !defaultBannedRights.edit_rank, true, animated);\n",
+     "                    } else if (position == plumaMentionAllRow) {\n"
+     "                        checkCell.setTextAndCheck(getString(R.string.PlumaMentionAllRight), !defaultBannedRights.mention_all, true, animated);\n"
+     "                    } else if (position == editTagRow) {\n"
+     "                        checkCell.setTextAndCheck(getString(R.string.UserRestrictionsEditTags), !defaultBannedRights.edit_rank, true, animated);\n"),
+    (CHAT_USERS_ACTIVITY,
+     "position == pinMessagesRow || position == editTagRow || position == sendMessagesRow ||\n",
+     "position == pinMessagesRow || position == plumaMentionAllRow || position == editTagRow || position == sendMessagesRow ||\n"),
+    (CHAT_USERS_ACTIVITY,
+     "            put(++pointer, pinMessagesRow, sparseIntArray);\n",
+     "            put(++pointer, pinMessagesRow, sparseIntArray);\n"
+     "            put(++pointer, plumaMentionAllRow, sparseIntArray);\n"),
+    # The count of allowed rights.
+    (CHAT_EDIT_ACTIVITY,
+     "                        int totalCount = forum ? 16 : 15;\n",
+     "                        int totalCount = forum ? 16 : 15;\n"
+     "                        boolean plumaMentionAll = !ChatObject.isCommunity(currentChat); // pluma: \"@all\" (task 119)\n"
+     "                        if (plumaMentionAll) {\n"
+     "                            totalCount++;\n"
+     "                        }\n"),
+    (CHAT_EDIT_ACTIVITY,
+     "                            if (!currentChat.default_banned_rights.edit_rank) {\n"
+     "                                count++;\n"
+     "                            }\n",
+     "                            if (!currentChat.default_banned_rights.edit_rank) {\n"
+     "                                count++;\n"
+     "                            }\n"
+     "                            if (plumaMentionAll && !currentChat.default_banned_rights.mention_all) {\n"
+     "                                count++;\n"
+     "                            }\n"),
+    # A member's exceptions.
+    (CHAT_RIGHTS_EDIT_ACTIVITY,
+     "    private int editTagsRow;\n",
+     "    private int editTagsRow;\n"
+     "    private int plumaMentionAllRow; // pluma: \"@all\" (task 119)\n"),
+    (CHAT_RIGHTS_EDIT_ACTIVITY,
+     "        editTagsRow = -1;\n",
+     "        editTagsRow = -1;\n"
+     "        plumaMentionAllRow = -1;\n"),
+    (CHAT_RIGHTS_EDIT_ACTIVITY,
+     "            addUsersRow = rowCount++;\n"
+     "            pinMessagesRow = rowCount++;\n"
+     "            editTagsRow = rowCount++;\n"
+     "            changeInfoRow = rowCount++;\n",
+     "            addUsersRow = rowCount++;\n"
+     "            pinMessagesRow = rowCount++;\n"
+     "            plumaMentionAllRow = rowCount++;\n"
+     "            editTagsRow = rowCount++;\n"
+     "            changeInfoRow = rowCount++;\n"),
+    (CHAT_RIGHTS_EDIT_ACTIVITY,
+     "                bannedRights.send_reactions = rightsBanned.send_reactions;\n"
+     "            }\n",
+     "                bannedRights.send_reactions = rightsBanned.send_reactions;\n"
+     "                bannedRights.mention_all = rightsBanned.mention_all;\n"
+     "            }\n"),
+    (CHAT_RIGHTS_EDIT_ACTIVITY,
+     "            if (defaultBannedRights.send_plain) {\n"
+     "                bannedRights.send_plain = true;\n"
+     "            }\n"
+     "\n"
+     "            currentBannedRights = ChatObject.getBannedRightsString(bannedRights);\n",
+     "            if (defaultBannedRights.send_plain) {\n"
+     "                bannedRights.send_plain = true;\n"
+     "            }\n"
+     "            if (defaultBannedRights.mention_all) {\n"
+     "                bannedRights.mention_all = true;\n"
+     "            }\n"
+     "\n"
+     "            currentBannedRights = ChatObject.getBannedRightsString(bannedRights);\n"),
+    (CHAT_RIGHTS_EDIT_ACTIVITY,
+     "                } else if (currentType == TYPE_BANNED && bannedRights != null) {\n"
+     "                    boolean disabled = !checkCell.isChecked();\n",
+     "                } else if (position == plumaMentionAllRow) {\n"
+     "                    value = bannedRights.mention_all = !bannedRights.mention_all;\n"
+     "                } else if (currentType == TYPE_BANNED && bannedRights != null) {\n"
+     "                    boolean disabled = !checkCell.isChecked();\n"),
+    (CHAT_RIGHTS_EDIT_ACTIVITY,
+     "                    } else if (position == sendMessagesRow) {\n"
+     "                        checkCell.setTextAndCheck(LocaleController.getString(R.string.UserRestrictionsSend), ",
+     "                    } else if (position == plumaMentionAllRow) {\n"
+     "                        checkCell.setTextAndCheck(LocaleController.getString(R.string.PlumaMentionAllRight), !bannedRights.mention_all && !defaultBannedRights.mention_all, true);\n"
+     "                        checkCell.setIcon(defaultBannedRights.mention_all ? R.drawable.permission_locked : 0);\n"
+     "                    } else if (position == sendMessagesRow) {\n"
+     "                        checkCell.setTextAndCheck(LocaleController.getString(R.string.UserRestrictionsSend), "),
+    (CHAT_RIGHTS_EDIT_ACTIVITY,
+     "                    || position == pinMessagesRow || position == editTagsRow\n",
+     "                    || position == pinMessagesRow || position == editTagsRow || position == plumaMentionAllRow\n"),
+    # The restriction of "delete and ban".
+    (DELETE_MESSAGES_SHEET,
+     "        if (defaultBannedRights.send_reactions) {\n"
+     "            bannedRights.send_reactions = true;\n"
+     "        }\n"
+     "\n"
+     "        final SharedPreferences prefs",
+     "        if (defaultBannedRights.send_reactions) {\n"
+     "            bannedRights.send_reactions = true;\n"
+     "        }\n"
+     "        if (defaultBannedRights.mention_all) {\n"
+     "            bannedRights.mention_all = true; // pluma: \"@all\" (task 119)\n"
+     "        }\n"
+     "\n"
+     "        final SharedPreferences prefs"),
+    (DELETE_MESSAGES_SHEET,
+     "        bannedRights.send_plain = left.send_plain || right.send_plain;\n"
+     "        return bannedRights;\n",
+     "        bannedRights.send_plain = left.send_plain || right.send_plain;\n"
+     "        bannedRights.mention_all = left.mention_all || right.mention_all; // pluma: \"@all\" (task 119)\n"
+     "        return bannedRights;\n"),
+)
+# How many times each file names mention_all or the row afterwards, so that
+# an edit lost or doubled by a later one stops the build.
+MENTION_ALL_USES = {
+    TLRPC_JAVA: ("mention_all", 5),
+    CHAT_OBJECT: ("mention_all", 3),
+    MENTIONS_ADAPTER: ("PlumaMentionAll", 6),
+    CHAT_ACTIVITY: ("PlumaMentionAll", 1),
+    CHAT_USERS_ACTIVITY: ("plumaMentionAllRow", 7),
+    CHAT_RIGHTS_EDIT_ACTIVITY: ("plumaMentionAllRow", 6),
+    CHAT_EDIT_ACTIVITY: ("mention_all", 1),
+    DELETE_MESSAGES_SHEET: ("mention_all", 5),
+    ALERTS_CREATOR: (MENTION_ALL_ERROR, 2),
+    MENTION_CELL: ("PlumaMentionAll", 2),
+    APP_GLOBAL_CONFIG: (MENTION_ALL_CONFIG, 1),
+}
+
+
+def _mention_all_line(key, folder):
+    return f'    <string name="{key}">{MENTION_ALL_TEXTS[key][folder]}</string>\n'
+
+
+def mention_all(tree):
+    # Every anchor and text first, so that a changed upstream fails before anything is written.
+    for rel, old, _ in MENTION_ALL_EDITS:
+        tree.expect(rel, old)
+    for rel, (word, _) in MENTION_ALL_USES.items():
+        if word in tree.read(rel):
+            raise PatchError(f"{rel}: upstream has {word}")
+    files = {p.parent.name: str(p.relative_to(tree.root)) for p in sorted((tree.root / RES).glob("values*/strings.xml"))}
+    for key, texts in MENTION_ALL_TEXTS.items():
+        if set(files) != set(texts):
+            raise PatchError(f"{RES}: strings.xml in {', '.join(sorted(files))}, {key} has {', '.join(sorted(texts))}")
+        for folder, text in texts.items():
+            if not valid_resource_text(text):
+                raise PatchError(f"MENTION_ALL_TEXTS: {key} in {folder} is not resource text: {text[:80]!r}")
+    for rel in files.values():
+        for key in MENTION_ALL_TEXTS:
+            if f'<string name="{key}">' in tree.read(rel):
+                raise PatchError(f"{rel}: upstream has a string {key}")
+    for rel, old, new in MENTION_ALL_EDITS:
+        tree.replace(rel, old, new)
+    for folder, rel in files.items():
+        tree.replace(rel, "</resources>", "".join(_mention_all_line(key, folder) for key in MENTION_ALL_TEXTS)
+                     + "</resources>")
+
+
+def verify_mention_all(tree):
+    for rel, _, new in MENTION_ALL_EDITS:
+        if tree.read(rel).count(new) != 1:
+            raise PatchError(f"{rel}: the edit for \"@all\" is not there once: {new.strip()[:80]!r}")
+    for rel, (word, count) in MENTION_ALL_USES.items():
+        if tree.read(rel).count(word) != count:
+            raise PatchError(f"{rel}: {word} is there {tree.read(rel).count(word)} times, expected {count}")
+    for key in MENTION_ALL_TEXTS:
+        if not any(f"R.string.{key}" in tree.read(rel) for rel in MENTION_ALL_USES):
+            raise PatchError(f"the text {key} is not used")
+    for p in sorted((tree.root / RES).glob("values*/strings.xml")):
+        xml = p.read_text(encoding="utf-8")
+        for key, texts in MENTION_ALL_TEXTS.items():
+            if (p.parent.name not in texts or xml.count(_mention_all_line(key, p.parent.name)) != 1
+                    or xml.count(f'<string name="{key}">') != 1):
+                raise PatchError(f"{p.relative_to(tree.root)}: {key} is not the text of task 119")
 
 
 def main(argv=None):
