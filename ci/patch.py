@@ -388,6 +388,11 @@ def patch(tree, c):
     abis = ", ".join(f'"{a}"' for a in c.abis)
     tree.sub("TMessagesProj_App/build.gradle", r'(        afat \{\n            ndk \{\n                abiFilters )[^\n]+',
              lambda m: m.group(1) + abis)
+    # The library's native code too, which is built for every ABI of the NDK
+    # whatever the app takes: WebRTC for each of them is most of a build's time.
+    tree.replace("TMessagesProj/build.gradle",
+                 "    defaultConfig {\n        minSdk 23\n",
+                 f"    defaultConfig {{\n        minSdk 23\n        ndk {{ abiFilters {abis} }} // pluma\n")
 
     # ccache for the native code: the launcher variables go to the CMake
     # arguments of the module that builds it.
