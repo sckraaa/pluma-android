@@ -19,7 +19,8 @@ way into RTMP streams, live stories or call recording, none of Telegram's
 colours on the call screens, the server's HTTPS CDN reached over https://
 only in a server build, maps drawn by MapLibre from the server's tiles with
 no source on Google's maps and no key for them in a manifest, folders with
-Pluma's name, Premium's gradient in the palette's sage).
+Pluma's name, Premium's gradient in the palette's sage, News shown only by the
+server's config).
 
 Standard library only, so the CI and a developer machine run it as is.
 """
@@ -429,6 +430,7 @@ def patch(tree, c):
     ui_texts(tree)
     save_folders(tree)
     mention_all(tree)
+    feature_defaults(tree)
 
 
 # --- the server's edges -------------------------------------------------------
@@ -3772,7 +3774,7 @@ BIRTHDAY_EDITS = (
      "            // pluma: no Premium to gift; the notice leads to the chat.\n"),
     ("                    showDialog(new GiftSheet(getContext(), currentAccount, state.today.get(0).id, null, null).setBirthday());\n",
      "                    presentFragment(ChatActivity.of(state.today.get(0).id));\n"),
-    ("                UserSelectorBottomSheet.open(0, state);\n",
+    ("                GiftRecipientSheet.open(state);\n",
      "                final ItemOptions options = ItemOptions.makeOptions(this, dialogsHintCell);\n"
      "                for (TLRPC.User user : state.today) {\n"
      "                    options.addChat(user, false, () -> presentFragment(ChatActivity.of(user.id)));\n"
@@ -3801,7 +3803,7 @@ BIRTHDAY_STRINGS = (
     '<string name="SendMessage">Send Message</string>',
 )
 # What leads to Premium or gifts: none of it may be left in the notice.
-BIRTHDAY_GONE = ("premiumPurchaseBlocked", "GiftSheet", "UserSelectorBottomSheet", "BirthdayTodaySingleMessage2",
+BIRTHDAY_GONE = ("premiumPurchaseBlocked", "GiftSheet", "GiftRecipientSheet", "BirthdayTodaySingleMessage2",
                  "BirthdayTodayMultipleMessage2", "BoostingPremiumChristmasToast", "loadStarGifts")
 
 
@@ -4076,11 +4078,11 @@ def verify_video_quality(tree):
 # Task 077 of the server repository (stage 2, ADR 0004): the quality values of
 # a private call come from phoneCall.custom_parameters, the JSON the server sets
 # per call. VoIPService already passes it to tgcalls (Instance.Config
-# customParameters, VoIPService.java 3529 at 13.2.1), and InstanceV2Impl, the
+# customParameters, VoIPService.java 3720 at 13.4.3), and InstanceV2Impl, the
 # engine of library 9.0.0 the server negotiates between native clients, parses
 # it into _customParameters but reads only network_* keys from it. The patch
 # reads the keys below at the places tgcalls sets the value today (tgcalls
-# 545f5ae, the submodule TMessagesProj/jni/tgcalls of 13.2.1). An absent key,
+# acbf59f, the submodule TMessagesProj/jni/tgcalls of 13.4.3). An absent key,
 # a value that is not a number or one out of range keeps upstream's value, so a
 # call without custom_parameters is Telegram's call and the server can compare
 # both by switching keys (the stock values are in docs/ops/calls.md of the
@@ -4139,7 +4141,6 @@ CALL_RNNOISE_KEY = "audio_rnnoise"
 SCREEN_CAPTURE_KEY = "screen_max_size_px"
 SCREEN_CAPTURE_RANGE = (320, 3840)
 UPSTREAM_FIELD_TRIALS = (
-    '            "WebRTC-DataChannel-Dcsctp/Enabled/"\n'
     '            "WebRTC-Audio-MinimizeResamplingOnMobile/Enabled/"\n'
     '            "WebRTC-Audio-iOS-Holding/Enabled/"\n'
     '            "WebRTC-IceFieldTrials/skip_relay_to_non_relay_connections:true/"')
@@ -4197,8 +4198,8 @@ CALL_PARAMETERS_EDITS = (
      "namespace {\n\nenum class SignalingProtocolVersion {\n",
      "namespace {\n"
      "\n"
-     "// pluma: webrtc::field_trial keeps the pointer it is given\n"
-     "// (InitFieldTrialsFromString), so the trial string of a call must outlive the\n"
+     "// pluma: webrtc::DeprecatedGlobalFieldTrials keeps the pointer it is given\n"
+     "// (Set), so the trial string of a call must outlive the\n"
      "// call. Each distinct string is kept once for the life of the process; the\n"
      "// server sends a few distinct values at most.\n"
      "const char *persistentFieldTrials(std::string const &fieldTrials) {\n"
@@ -4228,12 +4229,12 @@ CALL_PARAMETERS_EDITS = (
      "    _channelManager(channelManager),\n"
      "    _audioSource(audioSource) {\n"),
     (TGCALLS_V2,
-     "                codec.SetParam(cricket::kCodecParamPTime, 60);\n",
-     "                codec.SetParam(cricket::kCodecParamPTime, ptimeMs); // pluma: upstream 60\n"),
+     "                codec.SetParam(webrtc::kCodecParamPTime, 60);\n",
+     "                codec.SetParam(webrtc::kCodecParamPTime, ptimeMs); // pluma: upstream 60\n"),
     (TGCALLS_V2,
-     "        std::function<void(float, float)> onAudioLevelsUpdated,\n"
+     "        std::function<void(float)> onAudioLevelUpdated,\n"
      "        std::shared_ptr<Threads> threads) :\n",
-     "        std::function<void(float, float)> onAudioLevelsUpdated,\n"
+     "        std::function<void(float)> onAudioLevelUpdated,\n"
      "        std::shared_ptr<Threads> threads,\n"
      "        int jitterBufferMinDelayMs) : // pluma: the jitter buffer floor, upstream 50 ms\n"),
     (TGCALLS_V2,
@@ -4249,16 +4250,16 @@ CALL_PARAMETERS_EDITS = (
      "                        ));\n"),
     (TGCALLS_V2,
      "                            content,\n"
-     "                            _audioLevelsUpdated,\n"
+     "                            _audioLevelUpdated,\n"
      "                            _threads\n"
      "                        ));\n",
      "                            content,\n"
-     "                            _audioLevelsUpdated,\n"
+     "                            _audioLevelUpdated,\n"
      "                            _threads,\n"
      "                            _audioJitterBufferMinDelayMs\n"
      "                        ));\n"),
     (TGCALLS_V2,
-     f"        webrtc::field_trial::InitFieldTrialsFromString(\n{UPSTREAM_FIELD_TRIALS}\n        );\n",
+     f"        webrtc::DeprecatedGlobalFieldTrials::Set(\n{UPSTREAM_FIELD_TRIALS}\n        );\n",
      "        // pluma: the field trials are set below, once the custom parameters are read.\n"),
     (TGCALLS_V2,
      "            if (customParametersJson.is_object()) {\n"
@@ -4284,7 +4285,7 @@ CALL_PARAMETERS_EDITS = (
      '            fieldTrials += "WebRTC-Audio-Allocation/min:" + std::to_string(audioMinBitrateBps) + "bps,max:" + '
      'std::to_string(_audioMaxBitrateBps) + "bps/";\n'
      "        }\n"
-     "        webrtc::field_trial::InitFieldTrialsFromString(persistentFieldTrials(fieldTrials));\n"
+     "        webrtc::DeprecatedGlobalFieldTrials::Set(persistentFieldTrials(fieldTrials));\n"
      '        RTC_LOG(LS_INFO) << "Call quality: ptime " << _audioPtimeMs << " ms, audio " << audioMinBitrateBps << "-" '
      '<< _audioMaxBitrateBps << " bps, jitter floor " << _audioJitterBufferMinDelayMs << " ms, rnnoise " '
      '<< _audioNoiseSuppression << ", video " << _videoMaxBitrateBps << ", screen " << _screencastMaxBitrateBps '
@@ -4297,9 +4298,9 @@ CALL_PARAMETERS_EDITS = (
      "                callConfig.bitrate_config.start_bitrate_bps = _startBitrateBps;\n"
      "            }\n"),
     (TGCALLS_V2,
-     "        webrtc::AudioProcessingBuilder builder;\n"
-     "        peerConnectionFactoryDependencies.audio_processing = builder.Create();\n",
-     "        webrtc::AudioProcessingBuilder builder;\n"
+     "        peerConnectionFactoryDependencies.audio_processing_builder = "
+     "webrtc::CustomAudioProcessing(webrtc::BuiltinAudioProcessingBuilder().Build(_webrtcEnvironment));\n",
+     "        webrtc::BuiltinAudioProcessingBuilder builder;\n"
      "#if USE_RNNOISE\n"
      "        // pluma: RNNoise on the captured voice, the capture post-processor of\n"
      "        // group calls (GroupInstanceCustomImpl), when the server switches it on.\n"
@@ -4312,7 +4313,8 @@ CALL_PARAMETERS_EDITS = (
      "            ));\n"
      "        }\n"
      "#endif\n"
-     "        peerConnectionFactoryDependencies.audio_processing = builder.Create();\n"),
+     "        peerConnectionFactoryDependencies.audio_processing_builder = "
+     "webrtc::CustomAudioProcessing(builder.Build(_webrtcEnvironment));\n"),
     (TGCALLS_V2,
      "        if (_outgoingAudioChannel) {\n"
      "            _outgoingAudioChannel->setMaxBitrate(32 * 1024);\n"
@@ -4389,11 +4391,11 @@ CALL_PARAMETERS_EDITS = (
      "import org.telegram.messenger.AndroidUtilities;\n"),
     (NATIVE_INSTANCE,
      "        instance.nativePtr = makeNativeInstance(version, instance, config, path, endpoints, proxy, networkType, "
-     "encryptionKey, remoteSink, videoCapturer, aspectRatio);\n",
+     "encryptionKey, remoteSink, videoCapturer, aspectRatio, audioDeviceMode, opusDnnWeightsPath);\n",
      "        // pluma: the screen capture limit of this call (task 077 of the server repository).\n"
      "        VideoCapturerDevice.screenCaptureMaxSide = screenCaptureMaxSide(config.customParameters);\n"
      "        instance.nativePtr = makeNativeInstance(version, instance, config, path, endpoints, proxy, networkType, "
-     "encryptionKey, remoteSink, videoCapturer, aspectRatio);\n"),
+     "encryptionKey, remoteSink, videoCapturer, aspectRatio, audioDeviceMode, opusDnnWeightsPath);\n"),
     (NATIVE_INSTANCE,
      "    public Instance.FinalState stop() {\n"
      "        stopBarrier = new CountDownLatch(1);\n",
@@ -4444,8 +4446,8 @@ def verify_call_parameters(tree):
                   "setMaxBitrate(1000 * 1024)"):
         if fixed in engine:
             raise PatchError(f"{TGCALLS_V2}: upstream's {fixed!r} is still there")
-    if engine.count("InitFieldTrialsFromString(") != 1:
-        raise PatchError(f"{TGCALLS_V2}: the field trials are set {engine.count('InitFieldTrialsFromString(')} times")
+    if engine.count("DeprecatedGlobalFieldTrials::Set(") != 1:
+        raise PatchError(f"{TGCALLS_V2}: the field trials are set {engine.count('DeprecatedGlobalFieldTrials::Set(')} times")
     for key, *_ in CALL_PARAMETERS:
         if engine.count(f'"{key}"') != 1:
             raise PatchError(f"{TGCALLS_V2}: the key {key!r} is read {engine.count(chr(34) + key + chr(34))} times")
@@ -4492,10 +4494,10 @@ SAVED_TAGS_COMMENT = "// pluma: saved message tags without Premium."
 SAVED_TAGS_EDITS = (
     (MESSAGES_CONTROLLER,
      "    public boolean premiumPurchaseBlocked() {\n"
-     "        return premiumLocked;\n"
+     "        return config.premiumLocked.get();\n"
      "    }\n",
      "    public boolean premiumPurchaseBlocked() {\n"
-     "        return premiumLocked;\n"
+     "        return config.premiumLocked.get();\n"
      "    }\n"
      "    // pluma: tags in Saved Messages are open to every user; Pluma sells no Premium.\n"
      "    public boolean savedTagsAvailable() {\n"
@@ -4610,7 +4612,7 @@ SAVED_TAGS_EDITS = (
     (MESSAGE_OBJECT,
      "        int maxReactionsCount = MessagesController.getInstance(currentAccount).getMaxUserReactionsCount();\n",
      "        // pluma: tags in Saved Messages take the Premium limit.\n"
-     "        int maxReactionsCount = areTags() ? MessagesController.getInstance(currentAccount).reactionsUserMaxPremium : "
+     "        int maxReactionsCount = areTags() ? MessagesController.getInstance(currentAccount).config.reactionsUserMaxPremium.get() : "
      "MessagesController.getInstance(currentAccount).getMaxUserReactionsCount();\n"),
 )
 # The places that ask savedTagsAvailable(), each file with its count; nothing
@@ -5590,7 +5592,7 @@ INTRO_MARK = (
 TELEGRAM_WORD = re.compile(r"(?:(?<![A-Za-z0-9@/.])|(?<=\\n))(Telegram|TELEGRAM)(?![A-Za-z0-9]|\.\w)")
 ELEMENT_TEXT = re.compile(r">[^<]*<")
 STRING_RENAMES = {
-    "values": (534, 1),
+    "values": (537, 1),
     "values-ar": (0, 0),
     "values-de": (80, 0),
     "values-es": (95, 0),
@@ -5615,6 +5617,16 @@ STRING_REWRITES = (
     ("values/strings.xml",
      r"Some videos can\'t be streamed – e.g., all videos that were sent from Android using Telegram 4.7 and earlier versions.",
      r"Some videos can\'t be streamed – e.g., videos that were sent from very old versions of the app."),
+    # The models are Telegram's, not Pluma's; Premium is everyone's (ADR 0041).
+    ("values/strings.xml",
+     '<string name="SpeechToTextPrivacyModels">Models by Telegram</string>',
+     '<string name="SpeechToTextPrivacyModels">Small Models</string>'),
+    ("values/strings.xml",
+     "Custom speech-to-text AI models trained in-house by Telegram.",
+     "Speech-to-text AI models made to run on a phone."),
+    ("values/strings.xml",
+     "Cloud-based transcription (Premium only) is more accurate",
+     "Cloud-based transcription is more accurate"),
 )
 # The name in Java string literals the user sees. The actions of a contact in
 # the system's Contacts app (the summary column data2, res/xml/contacts.xml)
@@ -5631,13 +5643,15 @@ JAVA_NAMES = (
 )
 # The name in Java literals that stays, per file under JAVA: the old folders on
 # the device's storage (SAVE_FOLDER_KEEP), the mini app API and the user agent,
-# none of them read by the user. A new literal with the name stops the build
+# a comment and a debug run of the widgets, none of them read by the user. A new literal with the name stops the build
 # until it is read and put either in JAVA_NAMES or here.
 JAVA_NAMES_KEEP = {
     "messenger/ImageLoader.java": 2,
     "ui/Components/ChatAttachAlertDocumentLayout.java": 1,
+    "ui/RevenueSharingAdsInfoBottomSheet.java": 1,
     "ui/bots/BotSensors.java": 4,
     "ui/web/BotWebViewContainer.java": 4,
+    "utils/twidget/WidgetStressRunner.java": 1,
 }
 JAVA_NAME_LITERAL = re.compile(r'"[^"\n]*(?:\b|(?<=\\n))Telegram\b[^"\n]*"')
 # Lines with a literal naming telegram.org that stay, per file under JAVA:
@@ -5646,6 +5660,7 @@ JAVA_NAME_LITERAL = re.compile(r'"[^"\n]*(?:\b|(?<=\\n))Telegram\b[^"\n]*"')
 # until it is read and either rebranded or put here.
 TELEGRAM_SITE_KEEP = {
     "messenger/AppGlobalConfig.java": 1,
+    "messenger/FeedTelemetry.java": 1,
     "messenger/MessagesController.java": 1,
     "messenger/browser/Browser.java": 3,
     "ui/ArticleViewer.java": 1,
@@ -5698,6 +5713,7 @@ CLIENT_SITES = re.compile(r"(?:get)?desktop\.telegram\.org|web\.telegram\.org")
 # between Pluma clients only.
 SCHEME_JAVA = {
     "messenger/AndroidUtilities.java": (1, 0),
+    "messenger/FeedTelemetry.java": (0, 1),
     "messenger/MusicPlayerService.java": (2, 0),
     "messenger/NotificationsController.java": (1, 0),
     "messenger/browser/Browser.java": (3, 1),
@@ -5707,11 +5723,12 @@ SCHEME_JAVA = {
     "ui/Cells/ChatMessageBotButtons.java": (2, 1),
     "ui/ChatActivity.java": (13, 0),
     "ui/Components/Premium/boosts/GiftInfoBottomSheet.java": (2, 1),
-    "ui/Components/Premium/boosts/UserSelectorBottomSheet.java": (2, 1),
     "ui/Components/UndoView.java": (3, 0),
+    "ui/Gifts/GiftRecipientSheet.java": (2, 1),
     "ui/LaunchActivity.java": (158, 2),
     "ui/LinkManager.java": (3, 2),
     "ui/LoginActivity.java": (1, 0),
+    "ui/NewsLinks.java": (1, 0),
     "ui/PaymentFormActivity.java": (0, 1),
     "ui/ProfileActivity.java": (75, 0),
     "ui/SessionsActivity.java": (1, 0),
@@ -5730,6 +5747,7 @@ SCHEME_KEEP = {
     "ui/Components/Premium/VideoScreenPreview.java": 1,
     "ui/Components/VideoPlayer.java": 1,
     "ui/Components/VideoSeekPreviewImage.java": 1,
+    "ui/PhotoViewer.java": 1,
     "ui/Stories/PeerStoriesView.java": 2,
 }
 SCHEME_LITERAL = re.compile(r'"tg(?::|")')
@@ -5846,6 +5864,10 @@ LINKS_EDITS = (
      'if (!host.equals("telegram.me") && !host.equals("t.me") && !host.equals("telegram.dog")) {',
      'if (!host.equals("telegram.me") && !host.equals("t.me") && !host.equals("telegram.dog") && !host.equals("pluma.chat")) {',
      1),
+    # The links a bot's widget may open in the app.
+    (f"{JAVA}/utils/twidget/WidgetGate.java",
+     'TELEGRAM_HOSTS = {"t.me", "telegram.me", "telegram.dog"};',
+     'TELEGRAM_HOSTS = {"t.me", "telegram.me", "telegram.dog", "pluma.chat"};', 1),
     # In the app or in the browser: every tapped link asks isInternalUri.
     (f"{JAVA}/messenger/browser/Browser.java",
      '} else if ("telegram.me".equals(host) || "t.me".equals(host)) {',
@@ -6042,8 +6064,8 @@ LINKS_OUT = {
 #   and instant view (t.me/iv);
 # - two commented-out lines of SecretMediaViewer.
 LINKS_KEEP = {
+    "messenger/AppGlobalConfig.java": 2,
     "messenger/MessageObject.java": 1,
-    "messenger/MessagesController.java": 3,
     "messenger/browser/Browser.java": 4,
     "ui/Business/BusinessLinksController.java": 1,
     "ui/ChannelAdminLogActivity.java": 1,
@@ -6075,7 +6097,7 @@ HOSTS_KEEP = {
     "messenger/browser/Browser.java": 1,
     "ui/Components/Premium/GiftPremiumBottomSheet.java": 1,
     "ui/Components/Premium/boosts/GiftInfoBottomSheet.java": 1,
-    "ui/Components/Premium/boosts/UserSelectorBottomSheet.java": 1,
+    "ui/Gifts/GiftRecipientSheet.java": 1,
     "ui/Gifts/SendGiftSheet.java": 1,
     "ui/PaymentFormActivity.java": 2,
     "ui/PremiumPreviewFragment.java": 1,
@@ -7576,6 +7598,7 @@ def verify(tree, c):
     verify_ui_texts(tree)
     verify_save_folders(tree)
     verify_mention_all(tree)
+    verify_feature_defaults(tree)
 
 
 
@@ -7752,7 +7775,8 @@ TRANSCRIBE_CELL = f"{JAVA}/ui/Cells/ChatMessageCell.java"
 TRANSCRIBE_START = "        useTranscribeButton = (\n            currentMessageObject != null &&\n"
 TRANSCRIBE_PREMIUM = "                UserConfig.getInstance(currentAccount).isPremium()\n                ||\n"
 TRANSCRIBE_VIEW_ONCE = ("            (currentMessageObject.messageOwner.media == null"
-                        " || currentMessageObject.messageOwner.media.ttl_seconds == 0)\n        );\n")
+                        " || currentMessageObject.messageOwner.media.ttl_seconds == 0"
+                        " || TranscribeButton.isSecret(currentMessageObject))\n        );\n")
 
 
 def verify_transcribe_button(tree):
@@ -8785,6 +8809,7 @@ def verify_not_served(tree):
 AI_ENTER_VIEW = "TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java"
 AI_ATTACH_ALERT = "TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java"
 AI_CAPTION_VIEWER = "TMessagesProj/src/main/java/org/telegram/ui/Components/CaptionPhotoViewer.java"
+AI_DICTATION = "TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationController.java"
 AI_RICH_EDITOR = "TMessagesProj/src/main/java/org/telegram/ui/iv/RichEditor.java"
 AI_RICH_TOOLBAR = "TMessagesProj/src/main/java/org/telegram/ui/iv/RichEditorToolbar.java"
 AI_RICH_LAYOUT = "TMessagesProj/src/main/java/org/telegram/ui/iv/ChatAttachAlertRichLayout.java"
@@ -8794,9 +8819,39 @@ AI_BOTTOM_BUTTON = "        bottomPanel.addView(aiButton, LayoutHelper.createLin
 AI_EDITOR_EDITS = (
     (AI_ENTER_VIEW,
      "    private void showAiButton(boolean show_) {\n"
-     "        final boolean show = (show_ || richDraftActive) && parentFragment != null && !parentFragment.isSecretChat();\n",
+     "        final boolean show = (show_ || richDraftActive) && parentFragment != null && !parentFragment.isSecretChat() && "
+     "(dictation == null || !dictation.isActive()); // [DICTATION] the styles island replaces it\n",
      "    private void showAiButton(boolean show_) {\n"
      "        final boolean show = false; // pluma: no AI editor, Pluma runs no language model\n"),
+    # "Rewrite with AI" in the send button's menu and the rewrite of every message of a chat.
+    (AI_ENTER_VIEW,
+     "    private boolean canOpenAiEditor() {\n"
+     "        if (parentFragment == null || parentFragment.isSecretChat() || isStories) return false;\n"
+     "        if (dictation != null && dictation.isActive()) return false;\n"
+     "        if (richDraftActive) return richDraftMessage != null;\n"
+     "        if (audioToSend != null || messageEditText == null) return false;\n"
+     "        final Editable ed = messageEditText.getText();\n"
+     "        return ed != null && !TextUtils.isEmpty(ed.toString().trim());\n"
+     "    }\n",
+     "    private boolean canOpenAiEditor() {\n"
+     "        return false; // pluma: no AI editor, Pluma runs no language model\n"
+     "    }\n"),
+    (AI_ENTER_VIEW,
+     "    private boolean canAutoRewrite() {\n"
+     "        return parentFragment != null && !parentFragment.isSecretChat() && !isStories && aiDialogId() != 0;\n",
+     "    private boolean canAutoRewrite() {\n"
+     "        return false; // pluma: no AI editor, Pluma runs no language model\n"),
+    # "Enhance" and the AI styles of dictated text: hidden as upstream hides them in secret chats.
+    (AI_ENTER_VIEW,
+     "                @Override public boolean enhanceAllowed() {\n"
+     "                    return parentFragment == null || !parentFragment.isSecretChat();\n",
+     "                @Override public boolean enhanceAllowed() {\n"
+     "                    return false; // pluma: no AI styles, Pluma runs no language model\n"),
+    (AI_DICTATION,
+     "    private boolean aiAllowed() {\n"
+     "        return !org.telegram.messenger.DialogObject.isEncryptedDialog(host.getDialogId());\n",
+     "    private boolean aiAllowed() {\n"
+     "        return false; // pluma: no AI styles, Pluma runs no language model\n"),
     (AI_ATTACH_ALERT,
      "    private void showAiButton(boolean show_) {\n"
      "        final boolean show = show_ && (baseFragment instanceof ChatActivity && !((ChatActivity) baseFragment).isSecretChat());\n",
@@ -9024,6 +9079,7 @@ NATIVE_GROUP_JNI = "TMessagesProj/jni/voip/org_telegram_messenger_voip_Instance.
 TDE2E_BRIDGE = "TMessagesProj/jni/tde2e/bridge.cpp"
 TGCALLS_GROUP = f"{TGCALLS}/group/GroupInstanceCustomImpl.cpp"
 TGCALLS_GROUP_H = f"{TGCALLS}/group/GroupInstanceCustomImpl.h"
+TGCALLS_GROUP_INTERFACE = f"{TGCALLS}/group/GroupInstanceImpl.h"
 E2E_STATUS_CLASS = "PlumaE2EStatus"
 # PlumaE2EStatus v1 (ADR 0060 §5 of the server repository): every field is
 # required and no other is allowed. Native (the frame counters of tgcalls):
@@ -9518,8 +9574,9 @@ _VOIP_EDITS = (
      "                    } else {\n"
      "                        startGroupCall(ssrc, json, true, !first[0]); // pluma: a new key when joining again\n"
      "                    }\n"),
-    ("            }, conference != null);\n",
-     "            }, conference != null, isConference()); // pluma: frames encrypted in every group call, one video layer in a conference only\n"),
+    # Frames encrypted in every group call, one video layer in a conference only.
+    ("            }, conference != null, groupCall != null && groupCall.call != null && groupCall.call.rtmp_stream ? ",
+     "            }, conference != null, isConference() /* pluma */, groupCall != null && groupCall.call != null && groupCall.call.rtmp_stream ? "),
     ("        if (conference != null) {\n"
      "            conference.destroy();\n"
      "        }\n"
@@ -9899,13 +9956,13 @@ _NATIVE_EDITS = (
      "struct InstanceHolder {\n",
      _PLUMA_E2E_STATS + "struct InstanceHolder {\n"),
     (NATIVE_GROUP_JNI,
-     "    std::shared_ptr<long> conferenceCallId;\n    bool useScreencast = false;\n",
+     "    std::shared_ptr<long> conferenceCallId;\n    std::shared_ptr<GroupBroadcastCoordinator> broadcastCoordinator;\n",
      "    std::shared_ptr<long> conferenceCallId;\n"
      "    std::shared_ptr<PlumaE2EStats> e2eStats; // pluma: ADR 0060\n"
-     "    bool useScreencast = false;\n"),
+     "    std::shared_ptr<GroupBroadcastCoordinator> broadcastCoordinator;\n"),
     (NATIVE_GROUP_JNI,
-     "jboolean screencast, jboolean noiseSupression, jboolean conference) {\n",
-     "jboolean screencast, jboolean noiseSupression, jboolean e2e, jboolean conference) {\n"),
+     "jboolean screencast, jboolean noiseSupression, jboolean conference, jint audioDeviceMode, ",
+     "jboolean screencast, jboolean noiseSupression, jboolean e2e, jboolean conference, jint audioDeviceMode, "),
     (NATIVE_GROUP_JNI,
      "    std::shared_ptr<long> conferenceCallIdPtr = nullptr;\n"
      "    if (conference) {\n"
@@ -10020,7 +10077,16 @@ _NATIVE_EDITS = (
      "    return static_cast<jint>(result.error().code);\n"
      "}"),
     # tgcalls: a message of the client's own over the data channel, next to
-    # the video constraints it sends there.
+    # the video constraints it sends there. The app holds either group engine by
+    # the interface; only the custom engine, the one Pluma's calls run on
+    # (GROUP_ENGINE_EDITS), sends reports.
+    (TGCALLS_GROUP_INTERFACE,
+     "    virtual void internal_addCustomNetworkEvent(bool isRemoteConnected) = 0;\n",
+     "    virtual void internal_addCustomNetworkEvent(bool isRemoteConnected) = 0;\n"
+     "\n"
+     "    // pluma: see GroupInstanceCustomImpl (ADR 0060).\n"
+     "    virtual void sendDataChannelMessage(std::string const &message) {}\n"
+     "    virtual bool isDataChannelOpen() const { return false; }\n"),
     (TGCALLS_GROUP_H,
      "    void internal_addCustomNetworkEvent(bool isRemoteConnected);\n",
      "    void internal_addCustomNetworkEvent(bool isRemoteConnected);\n"
@@ -10028,8 +10094,8 @@ _NATIVE_EDITS = (
      "    // pluma: a message of the client's own to the SFU over the data channel, such as the\n"
      "    // E2E status report of Pluma (ADR 0060). Sent only while the channel is open, which\n"
      "    // isDataChannelOpen tells from any thread; a report waits for it instead of being lost.\n"
-     "    void sendDataChannelMessage(std::string const &message);\n"
-     "    bool isDataChannelOpen() const;\n"),
+     "    void sendDataChannelMessage(std::string const &message) override;\n"
+     "    bool isDataChannelOpen() const override;\n"),
     (TGCALLS_GROUP_H,
      "#include <memory>\n#include <map>\n",
      "#include <memory>\n#include <map>\n#include <atomic>\n"),
@@ -10039,7 +10105,7 @@ _NATIVE_EDITS = (
      "    // pluma: the state of the data channel, written by the media thread (ADR 0060).\n"
      "    std::shared_ptr<std::atomic<bool>> _isDataChannelOpen = std::make_shared<std::atomic<bool>>(false);\n"),
     (TGCALLS_GROUP,
-     "    void setConnectionMode(GroupConnectionMode connectionMode, bool keepBroadcastIfWasEnabled, bool isUnifiedBroadcast) {\n"
+     "    void setConnectionMode(GroupConnectionMode connectionMode) {\n"
      "        if (_connectionMode != connectionMode",
      "    // pluma: see GroupInstanceCustomImpl::sendDataChannelMessage and isDataChannelOpen.\n"
      "    void setDataChannelOpenFlag(std::shared_ptr<std::atomic<bool>> flag) {\n"
@@ -10056,7 +10122,7 @@ _NATIVE_EDITS = (
      "        });\n"
      "    }\n"
      "\n"
-     "    void setConnectionMode(GroupConnectionMode connectionMode, bool keepBroadcastIfWasEnabled, bool isUnifiedBroadcast) {\n"
+     "    void setConnectionMode(GroupConnectionMode connectionMode) {\n"
      "        if (_connectionMode != connectionMode"),
     (TGCALLS_GROUP,
      "void GroupInstanceCustomImpl::internal_addCustomNetworkEvent(bool isRemoteConnected) {\n"
@@ -10106,27 +10172,26 @@ _NATIVE_EDITS = (
 )
 
 _MAKE_GROUP_PARAMS = ("String logPath, long videoCapturer, boolean screencast, boolean noiseSupression, PayloadCallback payloadCallback, "
-                      "AudioLevelsCallback audioLevelsCallback, VideoSourcesCallback unknownParticipantsCallback, "
-                      "RequestBroadcastPartCallback requestBroadcastPartCallback, RequestBroadcastPartCallback cancelRequestBroadcastPartCallback, "
-                      "RequestCurrentTimeCallback requestCurrentTimeCallback")
+                      "AudioLevelsCallback audioLevelsCallback, VideoSourcesCallback unknownParticipantsCallback")
+_MAKE_GROUP_TAIL = "boolean isConference, int audioDeviceMode, boolean referenceEngine, OpusDred.GroupSettings dred) {\n"
 
 _UI_EDITS = (
     (NATIVE_INSTANCE,
-     f"    public static NativeInstance makeGroup({_MAKE_GROUP_PARAMS}, boolean isConference) {{\n",
-     f"    public static NativeInstance makeGroup({_MAKE_GROUP_PARAMS}, boolean isConference) {{\n"
+     f"    public static NativeInstance makeGroup({_MAKE_GROUP_PARAMS}, {_MAKE_GROUP_TAIL}",
+     f"    public static NativeInstance makeGroup({_MAKE_GROUP_PARAMS}, {_MAKE_GROUP_TAIL}"
      "        return makeGroup(logPath, videoCapturer, screencast, noiseSupression, payloadCallback, audioLevelsCallback, unknownParticipantsCallback, "
-     "requestBroadcastPartCallback, cancelRequestBroadcastPartCallback, requestCurrentTimeCallback, isConference, isConference);\n"
+     "isConference, isConference, audioDeviceMode, referenceEngine, dred);\n"
      "    }\n"
      "\n"
      "    // pluma: e2e encrypts the frames, in every group call (ADR 0060); isConference stays the\n"
      "    // conference's, which tgcalls sends with one video layer.\n"
-     f"    public static NativeInstance makeGroup({_MAKE_GROUP_PARAMS}, boolean e2e, boolean isConference) {{\n"),
+     f"    public static NativeInstance makeGroup({_MAKE_GROUP_PARAMS}, boolean e2e, {_MAKE_GROUP_TAIL}"),
     (NATIVE_INSTANCE,
-     "        instance.nativePtr = makeGroupNativeInstance(instance, logPath, SharedConfig.disableVoiceAudioEffects, videoCapturer, screencast, noiseSupression, isConference);\n",
-     "        instance.nativePtr = makeGroupNativeInstance(instance, logPath, SharedConfig.disableVoiceAudioEffects, videoCapturer, screencast, noiseSupression, e2e, isConference);\n"),
+     "        instance.nativePtr = makeGroupNativeInstance(instance, logPath, SharedConfig.disableVoiceAudioEffects, videoCapturer, screencast, noiseSupression, isConference, audioDeviceMode, referenceEngine, dred.weightsPath, dred.fixedPacketLossPercent, dred.receiveEnabled);\n",
+     "        instance.nativePtr = makeGroupNativeInstance(instance, logPath, SharedConfig.disableVoiceAudioEffects, videoCapturer, screencast, noiseSupression, e2e, isConference, audioDeviceMode, referenceEngine, dred.weightsPath, dred.fixedPacketLossPercent, dred.receiveEnabled);\n"),
     (NATIVE_INSTANCE,
-     "    private static native long makeGroupNativeInstance(NativeInstance instance, String persistentStateFilePath, boolean highQuality, long videoCapturer, boolean screencast, boolean noiseSupression, boolean conference);\n",
-     "    private static native long makeGroupNativeInstance(NativeInstance instance, String persistentStateFilePath, boolean highQuality, long videoCapturer, boolean screencast, boolean noiseSupression, boolean e2e, boolean conference);\n"),
+     "    private static native long makeGroupNativeInstance(NativeInstance instance, String persistentStateFilePath, boolean highQuality, long videoCapturer, boolean screencast, boolean noiseSupression, boolean conference, int audioDeviceMode, boolean referenceEngine, String opusDnnWeightsPath, int dredFixedPacketLossPercent, boolean dredReceiveEnabled);\n",
+     "    private static native long makeGroupNativeInstance(NativeInstance instance, String persistentStateFilePath, boolean highQuality, long videoCapturer, boolean screencast, boolean noiseSupression, boolean e2e, boolean conference, int audioDeviceMode, boolean referenceEngine, String opusDnnWeightsPath, int dredFixedPacketLossPercent, boolean dredReceiveEnabled);\n"),
     (NATIVE_INSTANCE,
      "    public native void setConferenceCallId(long call_id);\n",
      "    public native void setConferenceCallId(long call_id);\n"
@@ -10166,12 +10231,12 @@ _UI_EDITS = (
      "        return voip != null && voip.conference != null;\n"
      "    }\n"),
     (CHAT_OBJECT,
-     "            req.limit = isConference ? currentAccount.getMessagesController().conferenceCallSizeLimit : 20;\n",
+     "            req.limit = isConference ? currentAccount.getMessagesController().config.conferenceCallSizeLimit.get() : 20;\n",
      "            // pluma: an end-to-end call loads all its participants at once: who has left the\n"
      "            // call's chain is known from the whole list only (ADR 0060).\n"
      "            final VoIPService plumaVoip = VoIPService.getSharedInstance();\n"
      "            final boolean plumaE2E = plumaVoip != null && plumaVoip.groupCall == this && plumaVoip.conference != null;\n"
-     "            req.limit = isConference || plumaE2E ? currentAccount.getMessagesController().conferenceCallSizeLimit : 20;\n"),
+     "            req.limit = isConference || plumaE2E ? currentAccount.getMessagesController().config.conferenceCallSizeLimit.get() : 20;\n"),
     (CHAT_OBJECT,
      "            if (call != null && voip != null && voip.isConference() && voip.groupCall == this) {\n",
      "            if (call != null && voip != null && voip.conference != null && voip.groupCall == this) { // pluma: every end-to-end call\n"),
@@ -10355,11 +10420,24 @@ _UI_EDITS = (
      "            // pluma: no live stories (ADR 0060): the link to the live camera opens the photo one.\n"),
 )
 
+# The engine of a group call. Since 13.3 the app takes tgcalls' engine on
+# WebRTC's PeerConnection ("reference") unless the server's config names the one
+# it had before ("custom", AppGlobalConfig.groupCallEngine, GroupCallEngine).
+# Pluma's SFU was built and checked against the custom one, which also sends the
+# E2E status reports, so it is the default; android_group_call_engine of the
+# app config still chooses.
+GROUP_ENGINE_EDITS = (
+    (f"{JAVA}/messenger/AppGlobalConfig.java",
+     '.name("android_group_call_engine").defaultValue("reference").build(registry);\n',
+     '.name("android_group_call_engine").defaultValue("custom").build(registry); // pluma: the engine Pluma\'s SFU is checked with\n'),
+)
+
 GROUP_CALLS_E2E_EDITS = (
     tuple((VOIP_SERVICE, _tabbed(old), _tabbed(new)) for old, new in _VOIP_EDITS)
     + tuple((CONFERENCE_CALL, old, new) for old, new in _CONFERENCE_EDITS)
     + _NATIVE_EDITS
     + _UI_EDITS
+    + GROUP_ENGINE_EDITS
 )
 # The places that may name the RTMP sheet once the patch has run: the class
 # itself, and the handler of a live story row no list adds any more.
@@ -10407,7 +10485,7 @@ def verify_group_calls_e2e(tree):
     voip = tree.read(VOIP_SERVICE)
     # Nothing joins a group call without a key, enters the stream mode or asks for RTMP.
     for gone in ('optBoolean("stream")', 'getBooleanExtra("isRtmpStream"', "startGroupCall(ssrc, json, true);",
-                 "}, conference != null);"):
+                 "}, conference != null, groupCall"):
         if gone in voip:
             raise PatchError(f"{VOIP_SERVICE}: upstream's {gone!r} is still there")
     if voip.count("new TL_phone.joinGroupCall()") != 2 or voip.count("req.public_key = conference.getMyPublicKey();") != 2:
@@ -10421,7 +10499,8 @@ def verify_group_calls_e2e(tree):
     if shown:
         raise PatchError(f"{GROUP_CALL_ACTIVITY}: the record item is shown again")
     recording = _java_files_naming(tree, ".toggleRecord(")
-    if recording - {"ui/GroupCallActivity.java"}:
+    # The screen of an RTMP stream has a record item too; no stream is served.
+    if recording - {"ui/GroupCallActivity.java", "ui/RtmpStreamActivity.java"}:
         raise PatchError(f"{JAVA}: a call is recorded from {sorted(recording)}; a way into recording is open")
     uses = _java_files_naming(tree, "CreateRtmpStreamBottomSheet")
     if uses != RTMP_SHEET_USES:
@@ -10683,10 +10762,6 @@ _CALL_LITERALS = (
      {"0xffCC5757": W2, "0xffC9A53B": W4, "0xff57BC6B": G4, "0xff4DA6DF": CALL_ACCENT}, 1),
     (f"{UI}/GroupCallActivity.java", "        liveLabelPaint.setColor(0xff3d4657);\n",
      {"0xff3d4657": call_neutral(0xFF3D4657)}, 1),
-    (f"{UI}/GroupCallActivity.java", "isLive ? 0xffee3e4c : 0xff3d4657;",
-     {"0xffee3e4c": W2, "0xff3d4657": call_neutral(0xFF3D4657)}, 1),
-    (f"{UI}/GroupCallActivity.java", "VoIPService.STATE_ESTABLISHED ? 0xffee3e4c : 0xff3d4657);",
-     {"0xffee3e4c": W2, "0xff3d4657": call_neutral(0xFF3D4657)}, 2),
     (f"{UI}/GroupCallActivity.java", "callMessageEnterView.getEditText().setLinkTextColor(0xFF4db8ff);",
      {"0xFF4db8ff": CALL_LINK}, 1),
     (f"{UI}/GroupCallActivity.java", "backgroundPaint.setColor(0xFF1c2229);",
@@ -10779,6 +10854,11 @@ _CALL_LITERALS = (
     (f"{CONFERENCE_UI}/message/GroupCallMessageCell.java", "messageTextView.setLinkTextColor(0xFF4db8ff);",
      {"0xFF4db8ff": CALL_LINK}, 1),
     (f"{CONFERENCE_UI}/message/GroupCallMessageCell.java", "bgPaint.setColor(0xFF2B333B);",
+     {"0xFF2B333B": call_neutral(0xFF2B333B)}, 1),
+    # The live captions of a group call: the words just heard, the bubble.
+    (f"{VOIP_UI}/LiveCaptionsView.java", "animator.setColors(0xFF6BB9FF, Color.WHITE, true);",
+     {"0xFF6BB9FF": CALL_LINK}, 1),
+    (f"{VOIP_UI}/LiveCaptionsView.java", "bgPaint.setColor(0xFF2B333B);",
      {"0xFF2B333B": call_neutral(0xFF2B333B)}, 1),
 )
 
@@ -11978,18 +12058,18 @@ CDN_HTTPS_EDITS = (
      "    protected void startDownloadRequest(int useConnectionType) {\n"),
     # The client tells the server it takes the CDN over HTTPS (initConnection params, next to tz_offset).
     (CONNECTIONS_CPP,
-     '            objectValue->key = "tz_offset";\n'
-     "            objectValue->value = std::unique_ptr<JSONValue>(jsonNumber);\n",
-     '            objectValue->key = "tz_offset";\n'
-     "            objectValue->value = std::unique_ptr<JSONValue>(jsonNumber);\n"
+     '    objectValue->key = "tz_offset";\n'
+     "    objectValue->value = std::unique_ptr<JSONValue>(jsonNumber);\n",
+     '    objectValue->key = "tz_offset";\n'
+     "    objectValue->value = std::unique_ptr<JSONValue>(jsonNumber);\n"
      "\n"
-     "            // pluma: large files from the server's HTTPS CDN (PlumaCdnHttps.java).\n"
-     "            objectValue = new TL_jsonObjectValue();\n"
-     "            jsonObject->value.push_back(std::unique_ptr<TL_jsonObjectValue>(objectValue));\n"
-     "            jsonNumber = new TL_jsonNumber();\n"
-     "            jsonNumber->value = 1;\n"
-     '            objectValue->key = "pluma_cdn";\n'
-     "            objectValue->value = std::unique_ptr<JSONValue>(jsonNumber);\n"),
+     "    // pluma: large files from the server's HTTPS CDN (PlumaCdnHttps.java).\n"
+     "    objectValue = new TL_jsonObjectValue();\n"
+     "    jsonObject->value.push_back(std::unique_ptr<TL_jsonObjectValue>(objectValue));\n"
+     "    jsonNumber = new TL_jsonNumber();\n"
+     "    jsonNumber->value = 1;\n"
+     '    objectValue->key = "pluma_cdn";\n'
+     "    objectValue->value = std::unique_ptr<JSONValue>(jsonNumber);\n"),
 )
 
 # What PlumaCdnHttps relies on in upstream: whether a proxy is on (any kind
@@ -12118,12 +12198,12 @@ MAPS_EDITS = (
      "        return new PlumaMapsProvider(); // pluma: MapLibre with the server's maps (task 112)\n"
      "    }\n"),
     (APP_GLOBAL_CONFIG,
-     '    public final ConfigBoolean widgetsDisabled = ofBoolean("widgets_disabled", false);\n',
-     '    public final ConfigBoolean widgetsDisabled = ofBoolean("widgets_disabled", false);\n'
+     '    public final ConfigBoolean widgetsDisabled = ConfigBoolean.builder().name("widgets_disabled").build(registry);\n',
+     '    public final ConfigBoolean widgetsDisabled = ConfigBoolean.builder().name("widgets_disabled").build(registry);\n'
      "\n"
      "    // pluma: the server's maps (PlumaMapsProvider): https://<host>/<key> and the label languages it has styles for.\n"
-     '    public final ConfigString plumaMapsUrl = ofString("pluma_maps_url", null);\n'
-     '    public final ConfigStringSet plumaMapsStyles = ofStringSet("pluma_maps_styles", Collections.emptySet());\n'),
+     '    public final ConfigString plumaMapsUrl = ConfigString.builder().name("pluma_maps_url").build(registry);\n'
+     '    public final ConfigStringSet plumaMapsStyles = ConfigStringSet.builder().name("pluma_maps_styles").build(registry);\n'),
     (ATTACH_LOCATION,
      "        mapViewClip.addView(mapTypeButton, LayoutHelper.createFrame(40, 40, Gravity.RIGHT | Gravity.TOP, 0, 12, 12, 0));\n",
      "        mapViewClip.addView(mapTypeButton, LayoutHelper.createFrame(40, 40, Gravity.RIGHT | Gravity.TOP, 0, 12, 12, 0));\n"
@@ -12155,8 +12235,7 @@ MAPS_USES = (
      "                                IMapsProvider.IMapStyleOptions style = ApplicationLoader.getMapsProvider()"
      ".loadRawResourceStyle(ApplicationLoader.applicationContext, R.raw.mapstyle_night);\n"),
     (LOCATION_ACTIVITY, "            return R.raw.mapstyle_night;\n        }\n        return 0;\n"),
-    (MESSAGES_CONTROLLER, "    public final AppGlobalConfig config = new AppGlobalConfig();\n"),
-    (APP_GLOBAL_CONFIG, "    private ConfigStringSet ofStringSet(String name, Set<String> defaultValue) {\n"),
+    (MESSAGES_CONTROLLER, "    public final AppGlobalConfig config = new AppGlobalConfig(currentAccount);\n"),
     (f"{JAVA}/messenger/LocaleController.java", "    public static String getLocaleStringIso639() {\n"),
     (f"{JAVA}/messenger/AndroidUtilities.java",
      "        String pkg = ApplicationLoader.getMapsProvider().getMapsAppPackageName();\n"
@@ -13819,11 +13898,11 @@ MENTION_ALL_EDITS = (
      MENTION_ALL_HELPER
      + "    public static String getBannedRightsString(TLRPC.TL_chatBannedRights bannedRights) {\n"),
     (APP_GLOBAL_CONFIG,
-     '    public final ConfigInt contactNoteLengthLimit = ofInt("contact_note_length_limit", 128);\n',
-     '    public final ConfigInt contactNoteLengthLimit = ofInt("contact_note_length_limit", 128);\n'
+     '    public final ConfigInt contactNoteLengthLimit = ConfigInt.builder().name("contact_note_length_limit").defaultValue(128).range(1, Integer.MAX_VALUE).build(registry);\n',
+     '    public final ConfigInt contactNoteLengthLimit = ConfigInt.builder().name("contact_note_length_limit").defaultValue(128).range(1, Integer.MAX_VALUE).build(registry);\n'
      "\n"
      "    // pluma: the largest supergroup the server takes \"@all\" in (task 119 of the server repository).\n"
-     f'    public final ConfigInt plumaMentionAllMaxMembers = ofInt("{MENTION_ALL_CONFIG}", {MENTION_ALL_MAX_MEMBERS});\n'),
+     f'    public final ConfigInt plumaMentionAllMaxMembers = ConfigInt.builder().name("{MENTION_ALL_CONFIG}").defaultValue({MENTION_ALL_MAX_MEMBERS}).build(registry);\n'),
     # The row of the hints.
     (MENTIONS_ADAPTER,
      "    public static class EphemeralCommand {\n",
@@ -14139,6 +14218,45 @@ def verify_mention_all(tree):
             if (p.parent.name not in texts or xml.count(_mention_all_line(key, p.parent.name)) != 1
                     or xml.count(f'<string name="{key}">') != 1):
                 raise PatchError(f"{p.relative_to(tree.root)}: {key} is not the text of task 119")
+
+
+# --- News and speech recognition ------------------------------------------------
+# Task 121 of the server repository, the owner's decisions on what 13.3 and 13.4
+# brought:
+# - News, the feed of channels in place of the Contacts tab: the code stays, and
+#   only the server shows it, by news_feed of the app config ("enabled" or
+#   "premium", MessagesController.newsFeedAllowed). Upstream's default before a
+#   config came is "premium", which is everybody here (ADR 0041).
+# - Voice messages are recognized on the device by default, for Premium too, where
+#   upstream takes the server's; the choice stays in Settings (SpeechSettingsActivity),
+#   and without models of the server (messages.getTranscriptionModels) the app
+#   asks the server as before (TranscribeButton.useLocal).
+FEATURE_DEFAULT_EDITS = (
+    (f"{JAVA}/messenger/AppGlobalConfig.java",
+     '.name("news_feed").defaultValue("premium").build(registry);\n',
+     '.name("news_feed").defaultValue("disabled").build(registry); // pluma: shown only by the server\'s config\n'),
+    (f"{JAVA}/ui/Dictation/DictationAsr.java",
+     '        return prefs().getBoolean("asr_local_premium", false);\n',
+     '        return prefs().getBoolean("asr_local_premium", true); // pluma: on the device by default\n'),
+)
+# The one place that decides whether News is there; a second reading of the key
+# could show it past the server's switch.
+NEWS_FEED_KEY = "config.newsFeed"
+
+
+def feature_defaults(tree):
+    for rel, old, new in FEATURE_DEFAULT_EDITS:
+        tree.replace(rel, old, new)
+
+
+def verify_feature_defaults(tree):
+    for rel, old, new in FEATURE_DEFAULT_EDITS:
+        text = tree.read(rel)
+        if text.count(new) != 1 or old in text:
+            raise PatchError(f"{rel}: the default {new.strip()!r} is not there")
+    reads = _java_files_naming(tree, NEWS_FEED_KEY)
+    if reads != {"messenger/MessagesController.java"} or tree.read(MESSAGES_CONTROLLER).count(NEWS_FEED_KEY) != 1:
+        raise PatchError(f"{JAVA}: the News switch is read in {sorted(reads)}; read what shows News")
 
 
 def main(argv=None):

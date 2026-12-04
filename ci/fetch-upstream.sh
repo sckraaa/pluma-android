@@ -34,7 +34,10 @@ retry "the submodules of $UPSTREAM_REF" 40 \
 	git -C upstream -c advice.detachedHead=false submodule update -q --init --recursive --depth 1 --jobs 4
 # A status line that starts with "-", "+" or "U" is a submodule that is
 # missing, on another commit than the upstream records, or conflicted.
+# The test262 suites of the JavaScript engines are not fetched: their modules
+# say "update = none", and nothing of the app builds from them.
 status=$(git -C upstream submodule status --recursive)
+status=$(grep -v '^-[0-9a-f]* TMessagesProj/jni/twidget/.*/test262$' <<<"$status")
 if grep -q '^[^ ]' <<<"$status"; then
 	echo "$status" >&2
 	echo "fetch-upstream: the submodules do not match $UPSTREAM_REF" >&2

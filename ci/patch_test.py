@@ -224,8 +224,8 @@ class BirthdaysTest(unittest.TestCase):
             patched = tree.read(patch.DIALOGS)
             for text, error in (
                 (patched.replace("options.setDrawScrim(false).show();\n",
-                                 "options.setDrawScrim(false).show();\n                UserSelectorBottomSheet.open(0, state);\n"),
-                 "still has UserSelectorBottomSheet"),
+                                 "options.setDrawScrim(false).show();\n                GiftRecipientSheet.open(state);\n"),
+                 "still has GiftRecipientSheet"),
                 (patched.replace("options.setDrawScrim(false).show();\n",
                                  "options.setDrawScrim(false).show();\n"
                                  "                presentFragment(new PremiumPreviewFragment(\"birthday\"));\n"),
@@ -388,7 +388,7 @@ class CallParametersTest(unittest.TestCase):
             self.assertIn('_audioPtimeMs = getCustomParameterIntOr(_customParameters, "audio_ptime_ms", 60, 10, 120);', engine)
             self.assertIn('getCustomParameterBool(_customParameters, "audio_rnnoise");', engine)
             # The values reach the places upstream fixed.
-            self.assertIn("codec.SetParam(cricket::kCodecParamPTime, ptimeMs);", engine)
+            self.assertIn("codec.SetParam(webrtc::kCodecParamPTime, ptimeMs);", engine)
             self.assertIn("audioOptions.audio_jitter_buffer_min_delay_ms = jitterBufferMinDelayMs;", engine)
             self.assertIn("_outgoingAudioChannel->setMaxBitrate(_audioMaxBitrateBps);", engine)
             self.assertIn("_outgoingVideoChannel->setMaxBitrate(_videoMaxBitrateBps);", engine)
@@ -400,10 +400,10 @@ class CallParametersTest(unittest.TestCase):
             self.assertIn("                            _threads,\n                            _audioJitterBufferMinDelayMs\n", engine)
             self.assertIn("builder.SetCapturePostProcessing(std::make_unique<AudioCapturePostProcessor>(", engine)
             # Upstream's field trials stay, set once, after the keys are read, from storage that outlives the call.
-            self.assertEqual(engine.count("InitFieldTrialsFromString("), 1)
+            self.assertEqual(engine.count("DeprecatedGlobalFieldTrials::Set("), 1)
             self.assertIn(f"std::string fieldTrials =\n{patch.UPSTREAM_FIELD_TRIALS};\n", engine)
             self.assertLess(engine.index("_customParameters = customParametersJson.object_items();"),
-                            engine.index("InitFieldTrialsFromString(persistentFieldTrials(fieldTrials));"))
+                            engine.index("DeprecatedGlobalFieldTrials::Set(persistentFieldTrials(fieldTrials));"))
             self.assertLess(engine.index('"audio_min_bitrate_kbps"'), engine.index("fieldTrials +="))
             self.assertIn("audio_rnnoise", engine)
             helper = tree.read(patch.TGCALLS_CUSTOM_PARAMETERS)
@@ -464,8 +464,8 @@ class CallParametersTest(unittest.TestCase):
             engine = tree.read(patch.TGCALLS_V2)
             for extra, error in (
                 ("    x->setMaxBitrate(32 * 1024);\n", "still there"),
-                ("    codec.SetParam(cricket::kCodecParamPTime, 60);\n", "still there"),
-                ("    webrtc::field_trial::InitFieldTrialsFromString(\"\");\n", "set 2 times"),
+                ("    codec.SetParam(webrtc::kCodecParamPTime, 60);\n", "still there"),
+                ("    webrtc::DeprecatedGlobalFieldTrials::Set(\"\");\n", "set 2 times"),
                 ('    int y = getCustomParameterInt(_customParameters, "audio_ptime_ms");\n', "read 2 times"),
             ):
                 with self.subTest(extra=extra):
@@ -517,7 +517,7 @@ class SavedTagsTest(unittest.TestCase):
             # A message takes as many tags as with Premium; reactions keep the
             # server's limit for a user without Premium.
             self.assertIn("int maxReactionsCount = areTags() ? MessagesController.getInstance(currentAccount)"
-                          ".reactionsUserMaxPremium : MessagesController.getInstance(currentAccount)"
+                          ".config.reactionsUserMaxPremium.get() : MessagesController.getInstance(currentAccount)"
                           ".getMaxUserReactionsCount();", tree.read(patch.MESSAGE_OBJECT))
             # The other Premium checks stay as upstream has them.
             for rel, text in self.OTHER_PREMIUM.items():
@@ -2079,13 +2079,13 @@ class GroupCallsE2ETest(unittest.TestCase):
             self.assertIn("return joinConference != null || conference != null && chat == null;", voip)
             self.assertIn("\t\t\treq.flags |= 8; // pluma: the key and the join block (ADR 0060)\n", voip)
             self.assertIn("\t\t\t\tconference = plumaChatConference();", voip)
-            self.assertIn("}, conference != null, isConference());", voip)
+            self.assertIn("}, conference != null, isConference() /* pluma */, groupCall != null", voip)
             # VoIPService indents with tabs, and so do the edits.
             for rel, _, new in patch.GROUP_CALLS_E2E_EDITS:
                 if rel == patch.VOIP_SERVICE:
                     self.assertNotRegex(new, r"(?m)^ ")
             native = tree.read(patch.NATIVE_INSTANCE)
-            self.assertIn("noiseSupression, e2e, isConference);", native)
+            self.assertIn("noiseSupression, e2e, isConference, audioDeviceMode, referenceEngine, dred.weightsPath, ", native)
             jni = tree.read(patch.NATIVE_GROUP_JNI)
             self.assertIn("    if (e2e) { // pluma", jni)
             for folder, text in patch.E2E_FAILED_TEXT.items():
@@ -2606,7 +2606,7 @@ class CdnHttpsTest(unittest.TestCase):
             self.assertEqual(original[patch.FILE_LOAD].count("cdn_supported"), 1)
             self.assertEqual(original[patch.FILE_LOAD].count(".sendRequestSync("), 1)
             self.assertEqual(original[patch.CONNECTIONS_CPP].count("auto jsonNumber = new TL_jsonNumber();\n"
-                                                                    "            jsonNumber->value = currentDeviceTimezone;\n"), 1)
+                                                                    "    jsonNumber->value = currentDeviceTimezone;\n"), 1)
             # DAMAGE on the real tree: each edit taken back fails the check.
             c = config(target="dev")
             for rel, old, new in patch.CDN_HTTPS_EDITS:
@@ -4446,6 +4446,48 @@ class BundledStringsTest(unittest.TestCase):
                     names = {k for k, _ in patch.STRING_ELEMENT.findall(tree.read(f"{patch.RES}/{folder}/strings.xml"))}
                     for key, plural in scope.items():
                         self.assertIn(f"{key}_other" if plural else key, names)
+
+
+class FeatureDefaultsTest(unittest.TestCase):
+    """News only by the server's config; voice messages recognized on the device by default (task 121)."""
+
+    def tree(self, root, edits=patch.FEATURE_DEFAULT_EDITS):
+        files = {patch.MESSAGES_CONTROLLER: "final String v = config.newsFeed.get();\n"}
+        for rel, old, _ in edits:
+            files[rel] = files.get(rel, "") + old + "x();\n"
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return patch.Tree(root)
+
+    def test_edits(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            with self.assertRaisesRegex(patch.PatchError, "is not there"):
+                patch.verify_feature_defaults(tree)
+            patch.feature_defaults(tree)
+            patch.verify_feature_defaults(tree)
+            self.assertIn('.name("news_feed").defaultValue("disabled")', tree.read(patch.APP_GLOBAL_CONFIG))
+            with self.assertRaises(patch.PatchError):
+                patch.feature_defaults(tree)
+            for rel, old, new in patch.FEATURE_DEFAULT_EDITS:
+                patched = tree.read(rel)
+                tree.write(rel, patched.replace(new, old))
+                with self.subTest(file=rel), self.assertRaisesRegex(patch.PatchError, "is not there"):
+                    patch.verify_feature_defaults(tree)
+                tree.write(rel, patched)
+
+    def test_one_switch(self):
+        # A second place that reads the key could show News past the server's switch.
+        for rel in (f"{patch.JAVA}/ui/MainTabsActivity.java", patch.MESSAGES_CONTROLLER):
+            with self.subTest(file=rel), tempfile.TemporaryDirectory() as d:
+                tree = self.tree(pathlib.Path(d))
+                patch.feature_defaults(tree)
+                path = tree.root / rel
+                text = path.read_text(encoding="utf-8") if path.exists() else ""
+                path.write_text(text + "if (!config.newsFeed.get().isEmpty()) {}\n", encoding="utf-8")
+                with self.assertRaisesRegex(patch.PatchError, "the News switch"):
+                    patch.verify_feature_defaults(tree)
 
 
 class MentionAllTest(unittest.TestCase):
