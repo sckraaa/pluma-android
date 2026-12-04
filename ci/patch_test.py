@@ -99,7 +99,7 @@ class KeyTest(unittest.TestCase):
 
 
 def config(**over):
-    upstream = {"UPSTREAM_LAYER": "233", "UPSTREAM_VERSION": "13.2.1", "NDK_VERSION": "27.2.12479018", "CMAKE_VERSION": "3.22.1"}
+    upstream = {"UPSTREAM_LAYER": "236", "UPSTREAM_VERSION": "13.4.3", "NDK_VERSION": "27.2.12479018", "CMAKE_VERSION": "3.22.1"}
     app = patch.load_env(ROOT / "config/app.env")
     args = dict(server_ipv4="203.0.113.7", server_port="443", server_ipv6="", rsa_pem=TELEGRAM_TEST,
                 abis="arm64-v8a", ccache=False, google_services="")
@@ -113,8 +113,8 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(c.ipv6, "2001:0db8:0000:0000:0000:0000:0000:0001")
         self.assertEqual(c.abis, ["arm64-v8a", "x86_64"])
         self.assertEqual(c.package, "chat.pluma.app")
-        self.assertEqual(c.version_name, "13.2.1.00000")
-        self.assertEqual(config(build=57).version_name, "13.2.1.00057")
+        self.assertEqual(c.version_name, "13.4.3.00000")
+        self.assertEqual(config(build=57).version_name, "13.4.3.00057")
 
     def test_rejects(self):
         for over in (
@@ -665,7 +665,7 @@ class SelfUpdateTest(unittest.TestCase):
             (root / rel).write_text(text + "}\n", encoding="utf-8")
         (root / patch.APP_LOADER_IMPL).parent.mkdir(parents=True, exist_ok=True)
         (root / patch.APP_LOADER_IMPL).write_text(patch.APP_LOADER_IMPL_UPSTREAM, encoding="utf-8")
-        (root / "gradle.properties").write_text("APP_VERSION_CODE=7291\nAPP_VERSION_NAME=13.2.1\n", encoding="utf-8")
+        (root / "gradle.properties").write_text("APP_VERSION_CODE=7403\nAPP_VERSION_NAME=13.4.3\n", encoding="utf-8")
         (root / patch.APP_BUILD_GRADLE).write_text("android {\n" + patch.VERSION_CODE + "    defaultConfig {\n" + patch.VERSION_NAME
                                                    + "    }\n}\ndependencies {\n" + patch.APP_DEPENDENCY + "}\n",
                                                    encoding="utf-8")
@@ -699,8 +699,8 @@ class SelfUpdateTest(unittest.TestCase):
             for name, data in self.COMPONENTS.items():
                 self.assertEqual((tree.root / patch.APP_COMPONENTS / name).read_bytes(), data)
             # The library keeps upstream's version; the app module gets the build.
-            self.assertIn("APP_VERSION_NAME=13.2.1\n", tree.read("gradle.properties"))
-            self.assertIn('        versionName APP_VERSION_NAME + ".00057" // pluma: 13.2.1.00057, the build number\n',
+            self.assertIn("APP_VERSION_NAME=13.4.3\n", tree.read("gradle.properties"))
+            self.assertIn('        versionName APP_VERSION_NAME + ".00057" // pluma: 13.4.3.00057, the build number\n',
                           tree.read(patch.APP_BUILD_GRADLE))
             self.assertIn("Integer.parseInt(APP_VERSION_CODE) * 1000 + 57 ", tree.read(patch.APP_BUILD_GRADLE))
             # A second run finds none of the upstream texts.
@@ -4446,6 +4446,40 @@ class BundledStringsTest(unittest.TestCase):
                     names = {k for k, _ in patch.STRING_ELEMENT.findall(tree.read(f"{patch.RES}/{folder}/strings.xml"))}
                     for key, plural in scope.items():
                         self.assertIn(f"{key}_other" if plural else key, names)
+
+
+class VoiceColoursTest(unittest.TestCase):
+    """The light around the voice field in the palette's sage (task 121)."""
+
+    def tree(self, root):
+        files = {}
+        for rel, old, _ in patch.VOICE_COLOUR_EDITS:
+            files[rel] = files.get(rel, "") + old + "x();\n"
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        (root / "TMessagesProj").mkdir(exist_ok=True)
+        return patch.Tree(root)
+
+    def test_edits(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            with self.assertRaisesRegex(patch.PatchError, "is not there"):
+                patch.verify_voice_colours(tree)
+            patch.voice_colours(tree)
+            patch.verify_voice_colours(tree)
+            for rel, old, new in patch.VOICE_COLOUR_EDITS:
+                patched = tree.read(rel)
+                tree.write(rel, patched.replace(new, old))
+                with self.subTest(file=rel), self.assertRaisesRegex(patch.PatchError, "is not there"):
+                    patch.verify_voice_colours(tree)
+                tree.write(rel, patched)
+            self.assertNotIn("0xFF2F6BFF", tree.read(f"{patch.UI}/Components/voice/VoiceRimWaves.java"))
+
+    def test_the_accents_are_pale(self):
+        # The send colour of the light and of the dark themes, which the rule of the edits must take.
+        for colour in (0xFF5B7A5E, 0xFF9DBB9F):
+            self.assertLess(patch._hsv(colour)[1], 0.3)
 
 
 class FeatureDefaultsTest(unittest.TestCase):

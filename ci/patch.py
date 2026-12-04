@@ -340,6 +340,12 @@ def patch(tree, c):
                       "        // pluma: the client knows its server; Telegram's backup addresses do not apply.",
                       must_contain=("GoogleDnsLoadTask", "MozillaDnsLoadTask"))
 
+    # tgnet runs on its own connections, which know the server, its key and its
+    # edges; the Rust engine beside it (13.4, jni/tgnet/ENGINE_MODE.md) is a
+    # switch of private builds only.
+    tree.expect("TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java",
+                "native_setRustEngine(BuildVars.DEBUG_PRIVATE_VERSION && ")
+
     # Application identity.
     bv = "TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
     tree.sub(bv, r"public static int APP_ID = \d+;", f"public static int APP_ID = {c.api_id};")
@@ -430,6 +436,7 @@ def patch(tree, c):
     ui_texts(tree)
     save_folders(tree)
     mention_all(tree)
+    voice_colours(tree)
     feature_defaults(tree)
 
 
@@ -5778,7 +5785,7 @@ LINK_SITE_PATHS = (
 # pathPattern there, which has no character classes, would take every path of
 # 5 characters or more, the site's pages among them.
 LINK_PATH_PREFIXES = (
-    "/+", "/joinchat/", "/addstickers/", "/addemoji/", "/addlist/", "/folder/", "/c/", "/s/", "/m/", "/call/",
+    "/+", "/joinchat/", "/addstickers/", "/addemoji/", "/addlist/", "/botinvite/", "/folder/", "/c/", "/s/", "/m/", "/call/",
     "/boost", "/proxy", "/socks", "/webproxy", "/setlanguage/", "/addtheme/", "/bg/", "/login/", "/contact/", "/share",
 )
 LINK_USERNAME_PATTERNS = ("/[A-Za-z][A-Za-z0-9_]{4,31}", "/[A-Za-z][A-Za-z0-9_]{4,31}/.*")
@@ -7598,6 +7605,7 @@ def verify(tree, c):
     verify_ui_texts(tree)
     verify_save_folders(tree)
     verify_mention_all(tree)
+    verify_voice_colours(tree)
     verify_feature_defaults(tree)
 
 
@@ -12167,7 +12175,7 @@ def verify_cdn_https(tree, c):
 #   LocationActivity 451-455): the server has no imagery;
 # - AndroidUtilities.isMapsInstalled (1864-1886) is left as it is: the provider
 #   names the app itself as the map app, always installed.
-# Lines are those of upstream 13.2.1.
+# Lines are those of upstream 13.2.1 (7be672ea).
 MAPS_PROVIDER_FILE = f"{JAVA}/messenger/PlumaMapsProvider.java"
 GOOGLE_MAPS_PROVIDER = f"{JAVA}/messenger/GoogleMapsProvider.java"
 APP_GLOBAL_CONFIG = f"{JAVA}/messenger/AppGlobalConfig.java"
@@ -13097,7 +13105,7 @@ public class PlumaMapsProvider implements IMapsProvider {
             private float anchorU;
             private float anchorV;
             private boolean flat;
-            private int rotation;
+            private float rotation;
             private boolean attached;
             private boolean removed;
 
@@ -13131,7 +13139,7 @@ public class PlumaMapsProvider implements IMapsProvider {
                         PropertyFactory.iconIgnorePlacement(true),
                         PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
                         PropertyFactory.iconOffset(new Float[]{(0.5f - anchorU) * icon.getWidth() / ratio, (0.5f - anchorV) * icon.getHeight() / ratio}),
-                        PropertyFactory.iconRotate((float) rotation),
+                        PropertyFactory.iconRotate(rotation),
                         PropertyFactory.iconRotationAlignment(alignment),
                         PropertyFactory.iconPitchAlignment(flat ? Property.ICON_PITCH_ALIGNMENT_MAP : Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
                 };
@@ -13175,7 +13183,7 @@ public class PlumaMapsProvider implements IMapsProvider {
             }
 
             @Override
-            public void setRotation(int rotation) {
+            public void setRotation(float rotation) {
                 this.rotation = rotation;
                 updateLayer();
             }
@@ -14218,6 +14226,62 @@ def verify_mention_all(tree):
             if (p.parent.name not in texts or xml.count(_mention_all_line(key, p.parent.name)) != 1
                     or xml.count(f'<string name="{key}">') != 1):
                 raise PatchError(f"{p.relative_to(tree.root)}: {key} is not the text of task 119")
+
+
+# --- Colours of the voice field and the dictation -------------------------------
+# The light around the message field while a voice message is recorded or
+# dictated (13.3) is Telegram's blue at night, turned by its hue to the theme's
+# send colour (DictationGlow.setNightAccent) unless that colour is grey
+# (saturation below 0.25): the dark themes' #9DBB9F is, and the light themes'
+# #5B7A5E, just above, would turn it bright green. A pale accent turns it to the
+# palette's sage, as pale as the accent; any other keeps upstream's rule. By day
+# the light takes the wallpaper's and the accent's hue by itself. The waves of a
+# recording's edge (VoiceRimWaves, night only) have colours of their own.
+DICTATION_GLOW = f"{UI}/Dictation/DictationGlow.java"
+VOICE_COLOUR_EDITS = (
+    (DICTATION_GLOW,
+     "    private static float hueDeg;\n",
+     "    private static float hueDeg;\n"
+     "    // pluma: how much of the stock saturation a pale accent leaves; 1 with any other.\n"
+     "    private static float paleK = 1f;\n"),
+    (DICTATION_GLOW,
+     "        float deg = 0;\n"
+     "        if (accent != 0) {\n"
+     "            final float[] hsv = new float[3];\n"
+     "            Color.colorToHSV(accent | 0xFF000000, hsv);\n"
+     "            if (hsv[1] >= .25f && hsv[2] >= .25f) {\n",
+     "        float deg = 0;\n"
+     "        paleK = 1f;\n"
+     "        if (accent != 0) {\n"
+     "            final float[] hsv = new float[3];\n"
+     "            Color.colorToHSV(accent | 0xFF000000, hsv);\n"
+     "            if (hsv[1] < .3f) { // pluma: the palette's sage, not Telegram's blue\n"
+     f"                deg = {CALL_SAGE_HUE} - STOCK_HUE;\n"
+     "                paleK = .3f;\n"
+     "            } else if (hsv[1] >= .25f && hsv[2] >= .25f) {\n"),
+    (DICTATION_GLOW,
+     "        hsv[0] = ((hsv[0] + hueDeg) % 360f + 360f) % 360f;\n",
+     "        hsv[0] = ((hsv[0] + hueDeg) % 360f + 360f) % 360f;\n"
+     "        hsv[1] *= paleK; // pluma\n"),
+    (DICTATION_GLOW,
+     '            s.setFloatUniform("uNSat", nSat);\n',
+     '            s.setFloatUniform("uNSat", nSat * paleK); // pluma\n'),
+    (f"{UI}/Components/voice/VoiceRimWaves.java",
+     "    private static final int[] PAL = {0xFF2F6BFF, 0xFF33C2FF, 0xFF4A9BFF};\n",
+     f"    private static final int[] PAL = {{{jhex(CALL_CONNECTED[3])}, {jhex(CALL_LINK)}, {jhex(CALL_ACCENT)}}}; // pluma: sage\n"),
+)
+
+
+def voice_colours(tree):
+    for rel, old, new in VOICE_COLOUR_EDITS:
+        tree.replace(rel, old, new)
+
+
+def verify_voice_colours(tree):
+    for rel, _, new in VOICE_COLOUR_EDITS:
+        if tree.read(rel).count(new) != 1:
+            changed = next(line for line in new.splitlines() if "pluma" in line)
+            raise PatchError(f"{rel}: the voice colour edit {changed.strip()!r} is not there")
 
 
 # --- News and speech recognition ------------------------------------------------
