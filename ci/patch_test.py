@@ -4448,5 +4448,187 @@ class BundledStringsTest(unittest.TestCase):
                         self.assertIn(f"{key}_other" if plural else key, names)
 
 
+class MentionAllTest(unittest.TestCase):
+    """"@all" in groups: the flag and its marker, the row of the hints, the error, the permission."""
+
+    FOLDERS = UiTextsTest.FOLDERS
+
+    def tree(self, root, edits=patch.MENTION_ALL_EDITS):
+        files = {}
+        for rel, old, _ in edits:
+            files[rel] = files.get(rel, "") + old + "\nx();\n"
+        for rel in patch.MENTION_ALL_USES:
+            files.setdefault(rel, "x();\n")
+        for folder in self.FOLDERS:
+            files[f"{patch.RES}/{folder}/strings.xml"] = '<resources>\n    <string name="A">a</string>\n</resources>\n'
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return patch.Tree(root)
+
+    def test_contract(self):
+        # The server's contract (task 119, ADR 0076): flags.31 forbids, flags.30 goes on every
+        # rights sent, the error and the app config key, the keys and their English and Russian.
+        edits = "".join(new for _, _, new in patch.MENTION_ALL_EDITS)
+        self.assertIn("mention_all = hasFlag(flags, FLAG_31);\n", edits)
+        self.assertIn("flags &= ~FLAG_30;", edits)
+        self.assertIn("flags = setFlag(flags, FLAG_31, mention_all);\n", edits)
+        self.assertIn("stream.writeInt32(flags | FLAG_30);\n", edits)
+        self.assertEqual(patch.MENTION_ALL_ERROR, "CHAT_SEND_MENTION_ALL_FORBIDDEN")
+        self.assertEqual((patch.MENTION_ALL_CONFIG, patch.MENTION_ALL_MAX_MEMBERS), ("pluma_mention_all_max_members", 10000))
+        self.assertEqual({k: v["values"] for k, v in patch.MENTION_ALL_TEXTS.items()},
+                         {"PlumaMentionAll": "Mention everyone", "PlumaMentionAllRight": "Mention Everyone (@all)",
+                      "PlumaMentionAllException": "no @all",
+                          "PlumaMentionAllForbidden": "Only admins can mention everyone in this group."})
+        self.assertEqual({k: v["values-ru"] for k, v in patch.MENTION_ALL_TEXTS.items()},
+                         {"PlumaMentionAll": "Упомянуть всех", "PlumaMentionAllRight": "Упоминание всех (@all)",
+                      "PlumaMentionAllException": "без @all",
+                          "PlumaMentionAllForbidden": "Упоминать всех в этой группе могут только админы."})
+        for key, texts in patch.MENTION_ALL_TEXTS.items():
+            self.assertEqual(set(texts), set(self.FOLDERS), key)
+            for folder, text in texts.items():
+                with self.subTest(key=key, folder=folder):
+                    self.assertTrue(patch.valid_resource_text(text), text)
+                    if key == "PlumaMentionAllRight":
+                        self.assertTrue(text.endswith(" (@all)"), text)
+        # The choice inserts the text "@all " and no user; a tap on "@all" opens nothing.
+        self.assertIn('replaceWithText(start, len, "@all ", false);', edits)
+        self.assertIn('} else if (str.startsWith("@") && "all".equals(username)) {\n', edits)
+        # Who may: the creator and the admins always, a member unless restricted.
+        helper = patch.MENTION_ALL_HELPER
+        self.assertIn("if (chat.creator || chat.admin_rights != null) {\n            return true;", helper)
+        self.assertIn("chat.banned_rights != null && chat.banned_rights.mention_all", helper)
+        self.assertIn("return chat.default_banned_rights == null || !chat.default_banned_rights.mention_all;", helper)
+        # Where the row is offered.
+        row = patch.MENTION_ALL_ROW
+        for cond in ("parentFragment == null", "usernameOnly", "forSearch", "searchInDialogs", '!"all".startsWith(query)',
+                     "ChatObject.isChannel(chat) && !chat.megagroup", "ChatObject.isMonoForum(chat)",
+                     "!ChatObject.plumaCanMentionAll(chat)", "parentFragment.isComments",
+                     "ChatObject.isDiscussionGroup(currentAccount, chat.id) && parentFragment.plumaRepliesToPost()",
+                     "config.plumaMentionAllMaxMembers.get()"):
+            self.assertIn(cond, row)
+
+    def test_applies(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            with self.assertRaises(patch.PatchError):
+                patch.verify_mention_all(tree)
+            patch.mention_all(tree)
+            patch.verify_mention_all(tree)
+            self.assertIn('    <string name="PlumaMentionAllForbidden">Упоминать всех в этой группе могут только админы.</string>\n',
+                          tree.read(f"{patch.RES}/values-ru/strings.xml"))
+            self.assertIn("            stream.writeInt32(flags | FLAG_30);\n", tree.read(patch.TLRPC_JAVA))
+            # A second run finds no upstream text and writes nothing.
+            before = {p: p.read_bytes() for p in pathlib.Path(d).rglob("*") if p.is_file()}
+            with self.assertRaises(patch.PatchError):
+                patch.mention_all(tree)
+            self.assertEqual({p: p.read_bytes() for p in pathlib.Path(d).rglob("*") if p.is_file()}, before)
+
+    def test_upstream_changed(self):
+        # Each anchor changed: the patch stops before anything is written.
+        for i, (rel, old, _) in enumerate(patch.MENTION_ALL_EDITS):
+            n = len(old) - len(old.lstrip())
+            changed = old[:n + 1] + "#" + old[n + 1:]
+            edits = [(r, changed if j == i else o, n) for j, (r, o, n) in enumerate(patch.MENTION_ALL_EDITS)]
+            with self.subTest(edit=i), tempfile.TemporaryDirectory() as d:
+                tree = self.tree(pathlib.Path(d), edits)
+                before = {p: p.read_bytes() for p in pathlib.Path(d).rglob("*") if p.is_file()}
+                with self.assertRaisesRegex(patch.PatchError, "occurrences"):
+                    patch.mention_all(tree)
+                self.assertEqual({p: p.read_bytes() for p in pathlib.Path(d).rglob("*") if p.is_file()}, before)
+        # Upstream knows the flag, has a key, or bundles another language.
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            tree.write(patch.TLRPC_JAVA, tree.read(patch.TLRPC_JAVA) + "        public boolean mention_all;\n")
+            with self.assertRaisesRegex(patch.PatchError, "upstream has mention_all"):
+                patch.mention_all(tree)
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            rel = f"{patch.RES}/values-it/strings.xml"
+            tree.write(rel, tree.read(rel).replace("</resources>", '<string name="PlumaMentionAll">x</string>\n</resources>'))
+            with self.assertRaisesRegex(patch.PatchError, "upstream has a string PlumaMentionAll"):
+                patch.mention_all(tree)
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            (pathlib.Path(d) / patch.RES / "values-fr").mkdir()
+            (pathlib.Path(d) / patch.RES / "values-fr/strings.xml").write_text("<resources>\n</resources>\n")
+            with self.assertRaisesRegex(patch.PatchError, "values-fr"):
+                patch.mention_all(tree)
+
+    def test_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            patch.mention_all(tree)
+            # DAMAGE: an edit taken back or doubled, a use more, a text gone or changed.
+            for rel, old, new in patch.MENTION_ALL_EDITS:
+                text = tree.read(rel)
+                for damaged in (text.replace(new, old), text + new):
+                    with self.subTest(file=rel, edit=new.strip()[:40]):
+                        tree.write(rel, damaged)
+                        with self.assertRaises(patch.PatchError):
+                            patch.verify_mention_all(tree)
+                tree.write(rel, text)
+            for rel, (word, _) in patch.MENTION_ALL_USES.items():
+                text = tree.read(rel)
+                with self.subTest(file=rel, word=word):
+                    tree.write(rel, text + word + "\n")
+                    with self.assertRaisesRegex(patch.PatchError, word):
+                        patch.verify_mention_all(tree)
+                tree.write(rel, text)
+            rel = f"{patch.RES}/values-uk/strings.xml"
+            xml = tree.read(rel)
+            for damaged in (xml.replace(patch._mention_all_line("PlumaMentionAllRight", "values-uk"), ""),
+                            xml.replace("Згадати всіх", "Згадати")):
+                tree.write(rel, damaged)
+                with self.assertRaisesRegex(patch.PatchError, "values-uk"):
+                    patch.verify_mention_all(tree)
+            tree.write(rel, xml)
+            patch.verify_mention_all(tree)
+
+    @unittest.skipUnless((UPSTREAM / "TMessagesProj").is_dir(), "no ./upstream (ci/fetch-upstream.sh)")
+    def test_real_upstream(self):
+        rels = sorted({rel for rel, _, _ in patch.MENTION_ALL_EDITS} | set(patch.MENTION_ALL_USES))
+        strings = [str(p.relative_to(UPSTREAM)) for p in sorted((UPSTREAM / patch.RES).glob("values*/strings.xml"))]
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for rel in rels + strings:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(UPSTREAM / rel, root / rel)
+            tree = patch.Tree(root)
+            original = {rel: tree.read(rel) for rel in rels}
+            # Upstream's chatBannedRights knows flags 0-28 and nothing above: the server's bits are free.
+            tlrpc = original[patch.TLRPC_JAVA]
+            start = tlrpc.index("    public static class TL_chatBannedRights extends TLObject {\n")
+            rights = tlrpc[start:tlrpc.index("\n    }\n", start)]
+            self.assertIn("hasFlag(flags, FLAG_28)", rights)
+            self.assertNotRegex(rights, r"FLAG_(29|30|31)")
+            patch.mention_all(tree)
+            patch.verify_mention_all(tree)
+            # Nothing else changed: each file is upstream's once its edits are taken back.
+            for rel in rels:
+                text = tree.read(rel)
+                for r, old, new in reversed(patch.MENTION_ALL_EDITS):
+                    if r == rel:
+                        text = text.replace(new, old)
+                with self.subTest(file=rel):
+                    self.assertEqual(text, original[rel])
+            # The marker goes out with the flags, after every flag is set from its field.
+            tlrpc = tree.read(patch.TLRPC_JAVA)
+            self.assertLess(tlrpc.index("flags = setFlag(flags, FLAG_31, mention_all);"),
+                            tlrpc.index("stream.writeInt32(flags | FLAG_30);"))
+            # The row comes after "Pin messages" in both screens, and the hint is first.
+            users = tree.read(patch.CHAT_USERS_ACTIVITY)
+            self.assertIn("pinMessagesRow = rowCount++;\n                plumaMentionAllRow = rowCount++;\n", users)
+            rights_edit = tree.read(patch.CHAT_RIGHTS_EDIT_ACTIVITY)
+            self.assertIn("pinMessagesRow = rowCount++;\n            plumaMentionAllRow = rowCount++;\n", rights_edit)
+            adapter = tree.read(patch.MENTIONS_ADAPTER)
+            self.assertIn("newResult.add(0, new PlumaMentionAll(chat));", adapter)
+            # The texts in every bundled language.
+            for rel in strings:
+                folder = pathlib.Path(rel).parent.name
+                for key in patch.MENTION_ALL_TEXTS:
+                    self.assertEqual(tree.read(rel).count(patch._mention_all_line(key, folder)), 1, (rel, key))
+
+
 if __name__ == "__main__":
     unittest.main()
