@@ -4478,9 +4478,11 @@ class MentionAllTest(unittest.TestCase):
         self.assertEqual((patch.MENTION_ALL_CONFIG, patch.MENTION_ALL_MAX_MEMBERS), ("pluma_mention_all_max_members", 10000))
         self.assertEqual({k: v["values"] for k, v in patch.MENTION_ALL_TEXTS.items()},
                          {"PlumaMentionAll": "Mention everyone", "PlumaMentionAllRight": "Mention Everyone (@all)",
+                      "PlumaMentionAllException": "no @all",
                           "PlumaMentionAllForbidden": "Only admins can mention everyone in this group."})
         self.assertEqual({k: v["values-ru"] for k, v in patch.MENTION_ALL_TEXTS.items()},
                          {"PlumaMentionAll": "Упомянуть всех", "PlumaMentionAllRight": "Упоминание всех (@all)",
+                      "PlumaMentionAllException": "без @all",
                           "PlumaMentionAllForbidden": "Упоминать всех в этой группе могут только админы."})
         for key, texts in patch.MENTION_ALL_TEXTS.items():
             self.assertEqual(set(texts), set(self.FOLDERS), key)
@@ -4502,7 +4504,7 @@ class MentionAllTest(unittest.TestCase):
         for cond in ("parentFragment == null", "usernameOnly", "forSearch", "searchInDialogs", '!"all".startsWith(query)',
                      "ChatObject.isChannel(chat) && !chat.megagroup", "ChatObject.isMonoForum(chat)",
                      "!ChatObject.plumaCanMentionAll(chat)", "parentFragment.isComments",
-                     "fwd_from.channel_post != 0 && ChatObject.isDiscussionGroup(currentAccount, chat.id)",
+                     "ChatObject.isDiscussionGroup(currentAccount, chat.id) && parentFragment.plumaRepliesToPost()",
                      "config.plumaMentionAllMaxMembers.get()"):
             self.assertIn(cond, row)
 

@@ -13689,6 +13689,18 @@ MENTION_ALL_TEXTS = {
         "values-ru": "Упоминание всех (@all)",
         "values-uk": "Згадування всіх (@all)",
     },
+    "PlumaMentionAllException": {
+        "values": "no @all",
+        "values-ar": "بدون @all",
+        "values-de": "kein @all",
+        "values-es": "sin @all",
+        "values-it": "niente @all",
+        "values-ko": "모두 언급(@all) 불가",
+        "values-nl": "geen @all",
+        "values-pt-rBR": "sem @all",
+        "values-ru": "без @all",
+        "values-uk": "без @all",
+    },
     "PlumaMentionAllForbidden": {
         "values": "Only admins can mention everyone in this group.",
         "values-ar": "يمكن للمشرفين فقط الإشارة إلى الجميع في هذه المجموعة.",
@@ -13746,9 +13758,7 @@ MENTION_ALL_ROW = (
     "                || !ChatObject.plumaCanMentionAll(chat) || parentFragment.isComments) {\n"
     "            return false;\n"
     "        }\n"
-    "        MessageObject reply = parentFragment.getReplyMessage();\n"
-    "        if (reply != null && reply.messageOwner != null && reply.messageOwner.fwd_from != null\n"
-    "                && reply.messageOwner.fwd_from.channel_post != 0 && ChatObject.isDiscussionGroup(currentAccount, chat.id)) {\n"
+    "        if (ChatObject.isDiscussionGroup(currentAccount, chat.id) && parentFragment.plumaRepliesToPost()) {\n"
     "            return false;\n"
     "        }\n"
     "        if (ChatObject.isChannel(chat)) {\n"
@@ -13759,6 +13769,22 @@ MENTION_ALL_ROW = (
     "    }\n"
     "\n"
 )
+
+
+def mention_all_log(indent, after):
+    """The line of "@all" in the list of a change of rights in the recent
+    actions, before the statements after."""
+    t = " " * indent
+    return (after,
+            f"{t}if (o.mention_all != n.mention_all) {{ // pluma: \"@all\" (task 119)\n"
+            f"{t}    if (!added) {{\n"
+            f"{t}        rights.append('\\n');\n"
+            f"{t}    }}\n"
+            f"{t}    rights.append('\\n').append(!n.mention_all ? '+' : '-').append(' ');\n"
+            f"{t}    rights.append(getString(R.string.PlumaMentionAllRight));\n"
+            f"{t}}}\n" + after)
+
+
 MENTION_ALL_EDITS = (
     # The flag and its marker.
     (TLRPC_JAVA,
@@ -13843,6 +13869,26 @@ MENTION_ALL_EDITS = (
      "            } else if (object instanceof TLRPC.Chat) {\n"
      "                TLRPC.Chat chat = (TLRPC.Chat) object;\n"
      "                if (searchingForUser && searchContainer != null && searchContainer.getVisibility() == View.VISIBLE) {\n"),
+    # A reply in a discussion group that goes to the comments of a post.
+    (CHAT_ACTIVITY,
+     "    public MessageObject getReplyMessage() {\n",
+     "    // pluma: whether the message replied to is the copy of a channel post or a comment on it: the server\n"
+     "    // takes the reply for a comment, where \"@all\" mentions nobody (task 119).\n"
+     "    public boolean plumaRepliesToPost() {\n"
+     "        MessageObject reply = getReplyMessage();\n"
+     "        if (reply == null) {\n"
+     "            return false;\n"
+     "        }\n"
+     "        return plumaIsPostCopy(reply) || plumaIsPostCopy(reply.replyMessageObject)\n"
+     "                || plumaIsPostCopy(messagesDict[0].get(reply.getReplyAnyMsgId()));\n"
+     "    }\n"
+     "\n"
+     "    private static boolean plumaIsPostCopy(MessageObject message) {\n"
+     "        return message != null && message.messageOwner != null && message.messageOwner.fwd_from != null\n"
+     "                && message.messageOwner.fwd_from.channel_post != 0;\n"
+     "    }\n"
+     "\n"
+     "    public MessageObject getReplyMessage() {\n"),
     # A tap on "@all".
     (CHAT_ACTIVITY,
      "                } else if (str.startsWith(\"@\")) {\n"
@@ -13933,7 +13979,25 @@ MENTION_ALL_EDITS = (
      "                            if (plumaMentionAll && !currentChat.default_banned_rights.mention_all) {\n"
      "                                count++;\n"
      "                            }\n"),
+    (CHAT_USERS_ACTIVITY,
+     "        if (rights.change_info && defaultBannedRights.change_info != rights.change_info) {\n",
+     "        if (rights.mention_all && defaultBannedRights.mention_all != rights.mention_all) {\n"
+     "            if (builder.length() != 0) {\n"
+     "                builder.append(\", \");\n"
+     "            }\n"
+     "            builder.append(getString(R.string.PlumaMentionAllException));\n"
+     "        }\n"
+     "        if (rights.change_info && defaultBannedRights.change_info != rights.change_info) {\n"),
+    # The recent actions: the group's defaults and a member's exceptions.
+    (MESSAGE_OBJECT,) + mention_all_log(12, "            messageText = rights.toString();\n        } else if (event.action instanceof TLRPC.TL_channelAdminLogEventActionParticipantToggleBan) {\n"),
+    (MESSAGE_OBJECT,) + mention_all_log(16, "                messageText = rights.toString();\n            } else {\n"),
     # A member's exceptions.
+    (CHAT_RIGHTS_EDIT_ACTIVITY,
+     "                    bannedRights.send_gifs || bannedRights.send_games || bannedRights.send_inline) {\n"
+     "                rights = 1;\n",
+     "                    bannedRights.send_gifs || bannedRights.send_games || bannedRights.send_inline ||\n"
+     "                    bannedRights.mention_all) { // pluma: a restriction of its own, with its date (task 119)\n"
+     "                rights = 1;\n"),
     (CHAT_RIGHTS_EDIT_ACTIVITY,
      "    private int editTagsRow;\n",
      "    private int editTagsRow;\n"
@@ -14017,6 +14081,7 @@ MENTION_ALL_EDITS = (
 MENTION_ALL_USES = {
     TLRPC_JAVA: ("mention_all", 5),
     CHAT_OBJECT: ("mention_all", 3),
+    MESSAGE_OBJECT: ("mention_all", 6),
     MENTIONS_ADAPTER: ("PlumaMentionAll", 6),
     CHAT_ACTIVITY: ("PlumaMentionAll", 1),
     CHAT_USERS_ACTIVITY: ("plumaMentionAllRow", 7),
