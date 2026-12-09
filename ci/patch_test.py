@@ -1725,7 +1725,6 @@ class NotServedTest(unittest.TestCase):
         files = {}
         for rel, old, _ in edits:
             files[rel] = files.get(rel, "") + old + "x\n"
-        files[patch.SETTINGS_ACTIVITY] += "R.string.SettingsExperimental\n"
         for rel, text in files.items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(text, encoding="utf-8")
@@ -1762,15 +1761,6 @@ class NotServedTest(unittest.TestCase):
                     patch.verify_not_served(tree)
                 tree.write(rel, patched)
             patch.verify_not_served(tree)
-
-    def test_experimental_section_stays(self):
-        with tempfile.TemporaryDirectory() as d:
-            tree = self.tree(pathlib.Path(d))
-            patch.not_served(tree)
-            text = tree.read(patch.SETTINGS_ACTIVITY)
-            tree.write(patch.SETTINGS_ACTIVITY, text.replace("R.string.SettingsExperimental", ""))
-            with self.assertRaisesRegex(patch.PatchError, "experimental section is gone"):
-                patch.verify_not_served(tree)
 
 
 class LoginScreensTest(unittest.TestCase):

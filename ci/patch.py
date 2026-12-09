@@ -341,10 +341,14 @@ def patch(tree, c):
                       must_contain=("GoogleDnsLoadTask", "MozillaDnsLoadTask"))
 
     # tgnet runs on its own connections, which know the server, its key and its
-    # edges; the Rust engine beside it (13.4, jni/tgnet/ENGINE_MODE.md) is a
-    # switch of private builds only.
-    tree.expect("TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java",
-                "native_setRustEngine(BuildVars.DEBUG_PRIVATE_VERSION && ")
+    # edges; the Rust engine beside it (13.4, jni/tgnet/ENGINE_MODE.md) does
+    # not. Since 13.4.6 the app config key android_mtproto_engine turns it on
+    # (AppGlobalConfig.java 101-106, read at the start of an account's network,
+    # ConnectionsManager.java 718-725): Pluma keeps it off whatever the config
+    # says, so a wrong key cannot take a client off its server.
+    tree.replace("TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java",
+                 "        native_setRustEngine(currentAccount, isMtprotoEngineEnabled(currentAccount));\n",
+                 "        native_setRustEngine(currentAccount, false); // pluma: tgnet only, the engine knows no edges\n")
 
     # Application identity.
     bv = "TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
@@ -8727,7 +8731,7 @@ SETTINGS_ACTIVITY = "TMessagesProj/src/main/java/org/telegram/ui/SettingsActivit
 NOT_SERVED_LINK_MANAGER = "TMessagesProj/src/main/java/org/telegram/ui/LinkManager.java"
 NOT_SERVED_EDITS = (
     # Help leads to Telegram's support, FAQ, feature tips and privacy policy
-    # only; the experimental section after it stays.
+    # only. The debug section follows it (13.4.6 dropped the experimental one).
     (SETTINGS_ACTIVITY,
      "        items.add(UItem.asHeader(getString(R.string.SettingsHelp)));\n"
      "        items.add(SettingCell.Factory.of(17, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.settings_ask, getString(R.string.AskAQuestion)));\n"
@@ -8735,12 +8739,11 @@ NOT_SERVED_EDITS = (
      "        items.add(SettingCell.Factory.of(23, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_features, getString(R.string.TelegramFeatures)));\n"
      "        items.add(SettingCell.Factory.of(19, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_policy, getString(R.string.PrivacyPolicy)));\n"
      "\n"
-     "        if (SharedSettings.experimentalSettingsAllowed.get()) {\n"
-     "            items.add(UItem.asShadow(null));\n",
+     "        if (BuildVars.LOGS_ENABLED || BuildVars.DEBUG_PRIVATE_VERSION) {\n",
      "        // pluma: no Help section; it leads to Telegram's support, FAQ, feature tips and\n"
      "        // privacy policy only.\n"
      "\n"
-     "        if (SharedSettings.experimentalSettingsAllowed.get()) {\n"),
+     "        if (BuildVars.LOGS_ENABLED || BuildVars.DEBUG_PRIVATE_VERSION) {\n"),
     (SETTINGS_ACTIVITY,
      "        if (BuildVars.LOGS_ENABLED || BuildVars.DEBUG_PRIVATE_VERSION) {\n"
      "            items.add(UItem.asShadow(null));\n"
@@ -8800,8 +8803,6 @@ def verify_not_served(tree):
         text = tree.read(rel)
         if text.count(new) != 1 or old in text:
             raise PatchError(f"{rel}: the path to a service that is not served is open again")
-    if tree.read(SETTINGS_ACTIVITY).count("R.string.SettingsExperimental") != 1:
-        raise PatchError(f"{SETTINGS_ACTIVITY}: the experimental section is gone")
 
 
 # --- No AI message editor (task 079) ----------------------------------------
@@ -8927,8 +8928,8 @@ def verify_no_ai_editor(tree):
 # The support account (user.support, which the server sends with no last
 # seen) is Pluma's service account and says so where a last seen goes (the
 # owner's decision, 2026-11-11). Upstream writes SupportStatus, "support", in
-# the chat header (ChatAvatarContainer), both profiles (ProfileActivity,
-# ProfileActivity2) and the search row (ProfileSearchCell). The key keeps its
+# the chat header (ChatAvatarContainer), the profile (ProfileActivity; 13.4.6
+# dropped ProfileActivity2) and the search row (ProfileSearchCell). The key keeps its
 # name and gets the new text in every language the app bundles; upstream has
 # it in English only. Every other list (contacts, members, pickers) writes
 # LocaleController.formatUserStatus, which says "last seen a long time ago"
@@ -8957,7 +8958,6 @@ SERVICE_ACCOUNT_USES = {
     "ui/Cells/ProfileSearchCell.java": 1,
     "ui/Components/ChatAvatarContainer.java": 1,
     "ui/ProfileActivity.java": 1,
-    "ui/ProfileActivity2.java": 1,
 }
 SERVICE_ACCOUNT_LOCALE = f"{JAVA}/messenger/LocaleController.java"
 SERVICE_ACCOUNT_FORMAT = (
