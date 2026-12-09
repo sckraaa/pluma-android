@@ -99,7 +99,7 @@ class KeyTest(unittest.TestCase):
 
 
 def config(**over):
-    upstream = {"UPSTREAM_LAYER": "233", "UPSTREAM_VERSION": "13.2.1", "NDK_VERSION": "27.2.12479018", "CMAKE_VERSION": "3.22.1"}
+    upstream = {"UPSTREAM_LAYER": "237", "UPSTREAM_VERSION": "13.4.6", "NDK_VERSION": "27.2.12479018", "CMAKE_VERSION": "3.22.1"}
     app = patch.load_env(ROOT / "config/app.env")
     args = dict(server_ipv4="203.0.113.7", server_port="443", server_ipv6="", rsa_pem=TELEGRAM_TEST,
                 abis="arm64-v8a", ccache=False, google_services="")
@@ -113,8 +113,8 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(c.ipv6, "2001:0db8:0000:0000:0000:0000:0000:0001")
         self.assertEqual(c.abis, ["arm64-v8a", "x86_64"])
         self.assertEqual(c.package, "chat.pluma.app")
-        self.assertEqual(c.version_name, "13.2.1.00000")
-        self.assertEqual(config(build=57).version_name, "13.2.1.00057")
+        self.assertEqual(c.version_name, "13.4.6.00000")
+        self.assertEqual(config(build=57).version_name, "13.4.6.00057")
 
     def test_rejects(self):
         for over in (
@@ -224,8 +224,8 @@ class BirthdaysTest(unittest.TestCase):
             patched = tree.read(patch.DIALOGS)
             for text, error in (
                 (patched.replace("options.setDrawScrim(false).show();\n",
-                                 "options.setDrawScrim(false).show();\n                UserSelectorBottomSheet.open(0, state);\n"),
-                 "still has UserSelectorBottomSheet"),
+                                 "options.setDrawScrim(false).show();\n                GiftRecipientSheet.open(state);\n"),
+                 "still has GiftRecipientSheet"),
                 (patched.replace("options.setDrawScrim(false).show();\n",
                                  "options.setDrawScrim(false).show();\n"
                                  "                presentFragment(new PremiumPreviewFragment(\"birthday\"));\n"),
@@ -388,7 +388,7 @@ class CallParametersTest(unittest.TestCase):
             self.assertIn('_audioPtimeMs = getCustomParameterIntOr(_customParameters, "audio_ptime_ms", 60, 10, 120);', engine)
             self.assertIn('getCustomParameterBool(_customParameters, "audio_rnnoise");', engine)
             # The values reach the places upstream fixed.
-            self.assertIn("codec.SetParam(cricket::kCodecParamPTime, ptimeMs);", engine)
+            self.assertIn("codec.SetParam(webrtc::kCodecParamPTime, ptimeMs);", engine)
             self.assertIn("audioOptions.audio_jitter_buffer_min_delay_ms = jitterBufferMinDelayMs;", engine)
             self.assertIn("_outgoingAudioChannel->setMaxBitrate(_audioMaxBitrateBps);", engine)
             self.assertIn("_outgoingVideoChannel->setMaxBitrate(_videoMaxBitrateBps);", engine)
@@ -400,10 +400,10 @@ class CallParametersTest(unittest.TestCase):
             self.assertIn("                            _threads,\n                            _audioJitterBufferMinDelayMs\n", engine)
             self.assertIn("builder.SetCapturePostProcessing(std::make_unique<AudioCapturePostProcessor>(", engine)
             # Upstream's field trials stay, set once, after the keys are read, from storage that outlives the call.
-            self.assertEqual(engine.count("InitFieldTrialsFromString("), 1)
+            self.assertEqual(engine.count("DeprecatedGlobalFieldTrials::Set("), 1)
             self.assertIn(f"std::string fieldTrials =\n{patch.UPSTREAM_FIELD_TRIALS};\n", engine)
             self.assertLess(engine.index("_customParameters = customParametersJson.object_items();"),
-                            engine.index("InitFieldTrialsFromString(persistentFieldTrials(fieldTrials));"))
+                            engine.index("DeprecatedGlobalFieldTrials::Set(persistentFieldTrials(fieldTrials));"))
             self.assertLess(engine.index('"audio_min_bitrate_kbps"'), engine.index("fieldTrials +="))
             self.assertIn("audio_rnnoise", engine)
             helper = tree.read(patch.TGCALLS_CUSTOM_PARAMETERS)
@@ -464,8 +464,8 @@ class CallParametersTest(unittest.TestCase):
             engine = tree.read(patch.TGCALLS_V2)
             for extra, error in (
                 ("    x->setMaxBitrate(32 * 1024);\n", "still there"),
-                ("    codec.SetParam(cricket::kCodecParamPTime, 60);\n", "still there"),
-                ("    webrtc::field_trial::InitFieldTrialsFromString(\"\");\n", "set 2 times"),
+                ("    codec.SetParam(webrtc::kCodecParamPTime, 60);\n", "still there"),
+                ("    webrtc::DeprecatedGlobalFieldTrials::Set(\"\");\n", "set 2 times"),
                 ('    int y = getCustomParameterInt(_customParameters, "audio_ptime_ms");\n', "read 2 times"),
             ):
                 with self.subTest(extra=extra):
@@ -517,7 +517,7 @@ class SavedTagsTest(unittest.TestCase):
             # A message takes as many tags as with Premium; reactions keep the
             # server's limit for a user without Premium.
             self.assertIn("int maxReactionsCount = areTags() ? MessagesController.getInstance(currentAccount)"
-                          ".reactionsUserMaxPremium : MessagesController.getInstance(currentAccount)"
+                          ".config.reactionsUserMaxPremium.get() : MessagesController.getInstance(currentAccount)"
                           ".getMaxUserReactionsCount();", tree.read(patch.MESSAGE_OBJECT))
             # The other Premium checks stay as upstream has them.
             for rel, text in self.OTHER_PREMIUM.items():
@@ -665,7 +665,7 @@ class SelfUpdateTest(unittest.TestCase):
             (root / rel).write_text(text + "}\n", encoding="utf-8")
         (root / patch.APP_LOADER_IMPL).parent.mkdir(parents=True, exist_ok=True)
         (root / patch.APP_LOADER_IMPL).write_text(patch.APP_LOADER_IMPL_UPSTREAM, encoding="utf-8")
-        (root / "gradle.properties").write_text("APP_VERSION_CODE=7291\nAPP_VERSION_NAME=13.2.1\n", encoding="utf-8")
+        (root / "gradle.properties").write_text("APP_VERSION_CODE=7403\nAPP_VERSION_NAME=13.4.3\n", encoding="utf-8")
         (root / patch.APP_BUILD_GRADLE).write_text("android {\n" + patch.VERSION_CODE + "    defaultConfig {\n" + patch.VERSION_NAME
                                                    + "    }\n}\ndependencies {\n" + patch.APP_DEPENDENCY + "}\n",
                                                    encoding="utf-8")
@@ -699,8 +699,8 @@ class SelfUpdateTest(unittest.TestCase):
             for name, data in self.COMPONENTS.items():
                 self.assertEqual((tree.root / patch.APP_COMPONENTS / name).read_bytes(), data)
             # The library keeps upstream's version; the app module gets the build.
-            self.assertIn("APP_VERSION_NAME=13.2.1\n", tree.read("gradle.properties"))
-            self.assertIn('        versionName APP_VERSION_NAME + ".00057" // pluma: 13.2.1.00057, the build number\n',
+            self.assertIn("APP_VERSION_NAME=13.4.3\n", tree.read("gradle.properties"))
+            self.assertIn('        versionName APP_VERSION_NAME + ".00057" // pluma: 13.4.6.00057, the build number\n',
                           tree.read(patch.APP_BUILD_GRADLE))
             self.assertIn("Integer.parseInt(APP_VERSION_CODE) * 1000 + 57 ", tree.read(patch.APP_BUILD_GRADLE))
             # A second run finds none of the upstream texts.
@@ -1725,7 +1725,6 @@ class NotServedTest(unittest.TestCase):
         files = {}
         for rel, old, _ in edits:
             files[rel] = files.get(rel, "") + old + "x\n"
-        files[patch.SETTINGS_ACTIVITY] += "R.string.SettingsExperimental\n"
         for rel, text in files.items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(text, encoding="utf-8")
@@ -1762,15 +1761,6 @@ class NotServedTest(unittest.TestCase):
                     patch.verify_not_served(tree)
                 tree.write(rel, patched)
             patch.verify_not_served(tree)
-
-    def test_experimental_section_stays(self):
-        with tempfile.TemporaryDirectory() as d:
-            tree = self.tree(pathlib.Path(d))
-            patch.not_served(tree)
-            text = tree.read(patch.SETTINGS_ACTIVITY)
-            tree.write(patch.SETTINGS_ACTIVITY, text.replace("R.string.SettingsExperimental", ""))
-            with self.assertRaisesRegex(patch.PatchError, "experimental section is gone"):
-                patch.verify_not_served(tree)
 
 
 class LoginScreensTest(unittest.TestCase):
@@ -2079,13 +2069,13 @@ class GroupCallsE2ETest(unittest.TestCase):
             self.assertIn("return joinConference != null || conference != null && chat == null;", voip)
             self.assertIn("\t\t\treq.flags |= 8; // pluma: the key and the join block (ADR 0060)\n", voip)
             self.assertIn("\t\t\t\tconference = plumaChatConference();", voip)
-            self.assertIn("}, conference != null, isConference());", voip)
+            self.assertIn("}, conference != null, isConference() /* pluma */, groupCall != null", voip)
             # VoIPService indents with tabs, and so do the edits.
             for rel, _, new in patch.GROUP_CALLS_E2E_EDITS:
                 if rel == patch.VOIP_SERVICE:
                     self.assertNotRegex(new, r"(?m)^ ")
             native = tree.read(patch.NATIVE_INSTANCE)
-            self.assertIn("noiseSupression, e2e, isConference);", native)
+            self.assertIn("noiseSupression, e2e, isConference, audioDeviceMode, referenceEngine, dred.weightsPath, ", native)
             jni = tree.read(patch.NATIVE_GROUP_JNI)
             self.assertIn("    if (e2e) { // pluma", jni)
             for folder, text in patch.E2E_FAILED_TEXT.items():
@@ -2606,7 +2596,7 @@ class CdnHttpsTest(unittest.TestCase):
             self.assertEqual(original[patch.FILE_LOAD].count("cdn_supported"), 1)
             self.assertEqual(original[patch.FILE_LOAD].count(".sendRequestSync("), 1)
             self.assertEqual(original[patch.CONNECTIONS_CPP].count("auto jsonNumber = new TL_jsonNumber();\n"
-                                                                    "            jsonNumber->value = currentDeviceTimezone;\n"), 1)
+                                                                    "    jsonNumber->value = currentDeviceTimezone;\n"), 1)
             # DAMAGE on the real tree: each edit taken back fails the check.
             c = config(target="dev")
             for rel, old, new in patch.CDN_HTTPS_EDITS:
@@ -4446,6 +4436,82 @@ class BundledStringsTest(unittest.TestCase):
                     names = {k for k, _ in patch.STRING_ELEMENT.findall(tree.read(f"{patch.RES}/{folder}/strings.xml"))}
                     for key, plural in scope.items():
                         self.assertIn(f"{key}_other" if plural else key, names)
+
+
+class VoiceColoursTest(unittest.TestCase):
+    """The light around the voice field in the palette's sage (task 121)."""
+
+    def tree(self, root):
+        files = {}
+        for rel, old, _ in patch.VOICE_COLOUR_EDITS:
+            files[rel] = files.get(rel, "") + old + "x();\n"
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        (root / "TMessagesProj").mkdir(exist_ok=True)
+        return patch.Tree(root)
+
+    def test_edits(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            with self.assertRaisesRegex(patch.PatchError, "is not there"):
+                patch.verify_voice_colours(tree)
+            patch.voice_colours(tree)
+            patch.verify_voice_colours(tree)
+            for rel, old, new in patch.VOICE_COLOUR_EDITS:
+                patched = tree.read(rel)
+                tree.write(rel, patched.replace(new, old))
+                with self.subTest(file=rel), self.assertRaisesRegex(patch.PatchError, "is not there"):
+                    patch.verify_voice_colours(tree)
+                tree.write(rel, patched)
+            self.assertNotIn("0xFF2F6BFF", tree.read(f"{patch.UI}/Components/voice/VoiceRimWaves.java"))
+
+    def test_the_accents_are_pale(self):
+        # The send colour of the light and of the dark themes, which the rule of the edits must take.
+        for colour in (0xFF5B7A5E, 0xFF9DBB9F):
+            self.assertLess(patch._hsv(colour)[1], 0.3)
+
+
+class FeatureDefaultsTest(unittest.TestCase):
+    """News only by the server's config; voice messages recognized on the device by default (task 121)."""
+
+    def tree(self, root, edits=patch.FEATURE_DEFAULT_EDITS):
+        files = {patch.MESSAGES_CONTROLLER: "final String v = config.newsFeed.get();\n"}
+        for rel, old, _ in edits:
+            files[rel] = files.get(rel, "") + old + "x();\n"
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return patch.Tree(root)
+
+    def test_edits(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            with self.assertRaisesRegex(patch.PatchError, "is not there"):
+                patch.verify_feature_defaults(tree)
+            patch.feature_defaults(tree)
+            patch.verify_feature_defaults(tree)
+            self.assertIn('.name("news_feed").defaultValue("disabled")', tree.read(patch.APP_GLOBAL_CONFIG))
+            with self.assertRaises(patch.PatchError):
+                patch.feature_defaults(tree)
+            for rel, old, new in patch.FEATURE_DEFAULT_EDITS:
+                patched = tree.read(rel)
+                tree.write(rel, patched.replace(new, old))
+                with self.subTest(file=rel), self.assertRaisesRegex(patch.PatchError, "is not there"):
+                    patch.verify_feature_defaults(tree)
+                tree.write(rel, patched)
+
+    def test_one_switch(self):
+        # A second place that reads the key could show News past the server's switch.
+        for rel in (f"{patch.JAVA}/ui/MainTabsActivity.java", patch.MESSAGES_CONTROLLER):
+            with self.subTest(file=rel), tempfile.TemporaryDirectory() as d:
+                tree = self.tree(pathlib.Path(d))
+                patch.feature_defaults(tree)
+                path = tree.root / rel
+                text = path.read_text(encoding="utf-8") if path.exists() else ""
+                path.write_text(text + "if (!config.newsFeed.get().isEmpty()) {}\n", encoding="utf-8")
+                with self.assertRaisesRegex(patch.PatchError, "the News switch"):
+                    patch.verify_feature_defaults(tree)
 
 
 class MentionAllTest(unittest.TestCase):
