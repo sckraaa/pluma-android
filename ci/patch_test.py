@@ -99,7 +99,7 @@ class KeyTest(unittest.TestCase):
 
 
 def config(**over):
-    upstream = {"UPSTREAM_LAYER": "236", "UPSTREAM_VERSION": "13.4.3", "NDK_VERSION": "27.2.12479018", "CMAKE_VERSION": "3.22.1"}
+    upstream = {"UPSTREAM_LAYER": "237", "UPSTREAM_VERSION": "13.4.6", "NDK_VERSION": "27.2.12479018", "CMAKE_VERSION": "3.22.1"}
     app = patch.load_env(ROOT / "config/app.env")
     args = dict(server_ipv4="203.0.113.7", server_port="443", server_ipv6="", rsa_pem=TELEGRAM_TEST,
                 abis="arm64-v8a", ccache=False, google_services="")
@@ -113,8 +113,8 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(c.ipv6, "2001:0db8:0000:0000:0000:0000:0000:0001")
         self.assertEqual(c.abis, ["arm64-v8a", "x86_64"])
         self.assertEqual(c.package, "chat.pluma.app")
-        self.assertEqual(c.version_name, "13.4.3.00000")
-        self.assertEqual(config(build=57).version_name, "13.4.3.00057")
+        self.assertEqual(c.version_name, "13.4.6.00000")
+        self.assertEqual(config(build=57).version_name, "13.4.6.00057")
 
     def test_rejects(self):
         for over in (
@@ -700,7 +700,7 @@ class SelfUpdateTest(unittest.TestCase):
                 self.assertEqual((tree.root / patch.APP_COMPONENTS / name).read_bytes(), data)
             # The library keeps upstream's version; the app module gets the build.
             self.assertIn("APP_VERSION_NAME=13.4.3\n", tree.read("gradle.properties"))
-            self.assertIn('        versionName APP_VERSION_NAME + ".00057" // pluma: 13.4.3.00057, the build number\n',
+            self.assertIn('        versionName APP_VERSION_NAME + ".00057" // pluma: 13.4.6.00057, the build number\n',
                           tree.read(patch.APP_BUILD_GRADLE))
             self.assertIn("Integer.parseInt(APP_VERSION_CODE) * 1000 + 57 ", tree.read(patch.APP_BUILD_GRADLE))
             # A second run finds none of the upstream texts.
