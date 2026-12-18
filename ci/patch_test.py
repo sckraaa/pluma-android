@@ -4514,6 +4514,43 @@ class FeatureDefaultsTest(unittest.TestCase):
                     patch.verify_feature_defaults(tree)
 
 
+class SpeechLanguageTest(unittest.TestCase):
+    """The language of a recorded message: the person's own first, another only on a sure verdict (task 127)."""
+
+    def tree(self, root):
+        files = {}
+        for rel, old, _ in patch.SPEECH_LANGUAGE_EDITS:
+            files[rel] = files.get(rel, "") + old + "x();\n"
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return patch.Tree(root)
+
+    def test_edits(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            with self.assertRaisesRegex(patch.PatchError, "is not there"):
+                patch.verify_speech_language(tree)
+            patch.speech_language(tree)
+            patch.verify_speech_language(tree)
+            with self.assertRaises(patch.PatchError):
+                patch.speech_language(tree)
+            for rel, old, new in patch.SPEECH_LANGUAGE_EDITS:
+                patched = tree.read(rel)
+                tree.write(rel, patched.replace(new, old))
+                with self.subTest(file=rel), self.assertRaisesRegex(patch.PatchError, "is not there"):
+                    patch.verify_speech_language(tree)
+                tree.write(rel, patched)
+
+    def test_rule(self):
+        edits = "".join(new for _, _, new in patch.SPEECH_LANGUAGE_EDITS)
+        # Russian first, whatever the phone's languages are.
+        self.assertLess(edits.index("DictationAsr.HOME_LANGUAGE));"), edits.index("addAppLocale(own);"))
+        self.assertIn('HOME_LANGUAGE = "ru";', edits)
+        # Another language is never taken under 60 %, nor under a second of speech (minConfidence is 2 there).
+        self.assertIn("v.p >= Math.max(.6f, DictationLid.minConfidence(speechMs))", edits)
+
+
 class MentionAllTest(unittest.TestCase):
     """"@all" in groups: the flag and its marker, the row of the hints, the error, the permission."""
 
