@@ -14373,10 +14373,19 @@ SPEECH_LANGUAGE_EDITS = (
      "            r = routeFor(v.lang, fallback, true); // null: a language no model knows\n"
      "        } else if (v != null && !(\"other\".equals(v.lang) && v.p >= .6f)) {\n"
      "            r = routeAmong(DictationLid.languages(), probs, fallback, true); // null: none of the likely ones has a model\n"
-     "        }\n",
+     "        }\n"
+     "        if (r == null && (v == null || \"nospeech\".equals(v.lang))) r = fallback; // no verdict, or nothing said (older models)\n",
      "        Route r = null;\n"
      "        // pluma: a language that isn't the person's needs a surer verdict (isHeard); else theirs are compared\n"
      "        final boolean own = fallback != null && fallback.candidates != null && !fallback.candidates.isEmpty();\n"
+     "        Route first = fallback; // without a verdict: the first of the person's languages, alone\n"
+     "        if (own) {\n"
+     "            for (String c : fallback.candidates) {\n"
+     "                if (!supported(c)) continue;\n"
+     "                first = route(c, java.util.Collections.singletonList(c), fallback.candidates);\n"
+     "                break;\n"
+     "            }\n"
+     "        }\n"
      "        if (v != null && v.sure && (!own || isHeard(v, fallback, speechMs[0]))) {\n"
      "            r = routeFor(v.lang, fallback, true); // null: a language no model knows\n"
      "        } else if (v != null && !(\"other\".equals(v.lang) && v.p >= .6f)) {\n"
@@ -14387,8 +14396,9 @@ SPEECH_LANGUAGE_EDITS = (
      "                }\n"
      "            }\n"
      "            r = routeAmong(langs, probs, fallback, true); // null: none of the likely ones has a model\n"
-     "            if (r == null && own) r = fallback;\n"
-     "        }\n"),
+     "            if (r == null && own) r = first;\n"
+     "        }\n"
+     "        if (r == null && (v == null || \"nospeech\".equals(v.lang))) r = first; // no verdict, or nothing said (older models)\n"),
     (f"{DICTATION}/DictationAsr.java",
      "    /** On a background thread: the route tinylid's verdict on the file gives; without a verdict, {@code fallback}; null\n",
      "    /** pluma: the language of Pluma's people: first among a recorded message's, its model downloaded ahead. */\n"
@@ -14401,13 +14411,29 @@ SPEECH_LANGUAGE_EDITS = (
      "            || v.p >= Math.max(.6f, DictationLid.minConfidence(speechMs));\n"
      "    }\n"
      "\n"
+     "    private static final String HOME_DELETED = \"pluma_home_deleted\"; // the person deleted the models: none comes by itself\n"
+     "    private static final long PRELOAD_PERIOD = 24 * 60 * 60 * 1000L;\n"
+     "\n"
      "    /** pluma: the Russian model with the VAD, and tinylid, before anyone asks for them: on Wi-Fi with auto-download on.\n"
-     "     *  After the list came and at the app's start; what is here already isn't asked for again. */\n"
+     "     *  After the list came and at the app's start; what is here already isn't asked for again, a file that failed not\n"
+     "     *  for a day, and nothing after the person deleted the models, until one is needed. */\n"
      "    static void preloadHomeLanguage() {\n"
-     "        if (!isLocalTranscriptionAvailable(org.telegram.messenger.UserConfig.selectedAccount) || !DictationModels.canUpdate()) return;\n"
-     "        DictationLid.ensureHere(ApplicationLoader.applicationContext);\n"
+     "        if (!isLocalTranscriptionAvailable(org.telegram.messenger.UserConfig.selectedAccount) || !DictationModels.canUpdate()\n"
+     "            || prefs().getBoolean(HOME_DELETED, false)) return;\n"
+     "        final ArrayList<TLRPC.TL_transcriptionModel> list = DictationModels.cachedList();\n"
+     "        final android.content.Context context = ApplicationLoader.applicationContext;\n"
+     "        if (!DictationLid.isHere(context) && preloadDue(DictationModels.find(list, DictationModels.LID))) DictationLid.ensureHere(context);\n"
      "        final Model m = modelOf(HOME_LANGUAGE);\n"
-     "        if (m != null && !isDownloaded(m)) download(m, false);\n"
+     "        if (m != null && !isDownloaded(m) && preloadDue(DictationModels.find(list, m.tags))) download(m, false);\n"
+     "    }\n"
+     "\n"
+     "    private static boolean preloadDue(TLRPC.TL_transcriptionModel entry) {\n"
+     "        if (entry == null) return false;\n"
+     "        final String key = \"pluma_preload_\" + entry.document.id;\n"
+     "        final long now = System.currentTimeMillis();\n"
+     "        if (Math.abs(now - prefs().getLong(key, 0)) < PRELOAD_PERIOD) return false;\n"
+     "        prefs().edit().putLong(key, now).apply();\n"
+     "        return true;\n"
      "    }\n"
      "\n"
      "    /** On a background thread: the route tinylid's verdict on the file gives; without a verdict, {@code fallback}; null\n"),
@@ -14421,8 +14447,26 @@ SPEECH_LANGUAGE_EDITS = (
      "\n"
      "    /** pluma: the file ahead of its first use (DictationAsr.preloadHomeLanguage), not loaded into memory. */\n"
      "    static void ensureHere(Context context) {\n"
-     "        if (context != null && !file(context.getApplicationContext()).exists()) ensure(context, true, false);\n"
+     "        ensure(context, true, false);\n"
+     "    }\n"
+     "\n"
+     "    static boolean isHere(Context context) {\n"
+     "        return file(context.getApplicationContext()).exists();\n"
      "    }\n"),
+    (f"{DICTATION}/DictationAsr.java",
+     "        DictationModels.forgetAll();\n"
+     "        rebuildModels(); // the ones only the files kept go\n",
+     "        DictationModels.forgetAll();\n"
+     "        prefs().edit().putBoolean(HOME_DELETED, true).apply(); // pluma\n"
+     "        rebuildModels(); // the ones only the files kept go\n"),
+    (f"{DICTATION}/DictationAsr.java",
+     "        if (m.downloading) return;\n"
+     "        m.downloading = true;\n"
+     "        m.progress = 0;\n",
+     "        if (m.downloading) return;\n"
+     "        m.downloading = true;\n"
+     "        m.progress = 0;\n"
+     "        prefs().edit().remove(HOME_DELETED).apply(); // pluma: models are wanted again\n"),
     (f"{DICTATION}/DictationLid.java",
      "    public static void ensureOnStartup(Context context) {\n",
      "    public static void ensureOnStartup(Context context) {\n"
