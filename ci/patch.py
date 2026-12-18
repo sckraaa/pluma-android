@@ -447,6 +447,7 @@ def patch(tree, c):
     mention_all(tree)
     voice_colours(tree)
     feature_defaults(tree)
+    speech_language(tree)
 
 
 # --- the server's edges -------------------------------------------------------
@@ -7616,6 +7617,7 @@ def verify(tree, c):
     verify_mention_all(tree)
     verify_voice_colours(tree)
     verify_feature_defaults(tree)
+    verify_speech_language(tree)
 
 
 
@@ -14326,6 +14328,145 @@ def verify_feature_defaults(tree):
     reads = _java_files_naming(tree, NEWS_FEED_KEY)
     if reads != {"messenger/MessagesController.java"} or tree.read(MESSAGES_CONTROLLER).count(NEWS_FEED_KEY) != 1:
         raise PatchError(f"{JAVA}: the News switch is read in {sorted(reads)}; read what shows News")
+
+
+# --- The language of a recorded message ------------------------------------------
+# Task 127 of the server repository (ADR 0077). Upstream chooses the language of
+# a voice message or a round video by tinylid alone: 60 % after half a second of
+# speech downloads any language's model, and without a verdict the first model on
+# the device is used. One mistake made a phone write Russian messages in Arabic.
+# Here the app knows the person's languages (DictationLanguages.collectForFile):
+# - Russian first, then the app's, the system's, the keyboard's and the ones
+#   downloaded by hand; without a verdict the message is read in the first;
+# - another language needs a verdict as sure as a live dictation's for the speech
+#   heard (DictationLid.minConfidence), never under 60 %; else the person's own
+#   languages are compared. The same before a live text of a recording starts;
+# - the Russian model, tinylid and the VAD are downloaded ahead on Wi-Fi.
+# The texts written in a wrong language stay with their messages, so the button
+# that deletes them, upstream's for betas, is in every build.
+DICTATION = f"{JAVA}/ui/Dictation"
+SPEECH_LANGUAGE_EDITS = (
+    (f"{DICTATION}/DictationLanguages.java",
+     "    /** A voice message's candidates: the server's languages for the chat only, never the keyboard's (it's someone's speech). */\n"
+     "    public static ArrayList<String> collectForFile(long dialogId) {\n"
+     "        final ArrayList<String> server = serverLanguages.get(dialogId);\n"
+     "        return server != null ? new ArrayList<>(server) : new ArrayList<>();\n"
+     "    }\n",
+     "    /** pluma: a voice message's candidates: the server's languages for the chat, else the person's own, Russian first\n"
+     "     *  (upstream gives none then, and tinylid alone decides). */\n"
+     "    public static ArrayList<String> collectForFile(long dialogId) {\n"
+     "        final ArrayList<String> server = serverLanguages.get(dialogId);\n"
+     "        if (server != null && !server.isEmpty()) return new ArrayList<>(server);\n"
+     "        final LinkedHashMap<String, String> own = new LinkedHashMap<>();\n"
+     "        add(own, Locale.forLanguageTag(DictationAsr.HOME_LANGUAGE));\n"
+     "        addAppLocale(own);\n"
+     "        addSystemLocales(own);\n"
+     "        addKeyboard(own, org.telegram.messenger.ApplicationLoader.applicationContext);\n"
+     "        for (String lang : DictationAsr.languages()) {\n"
+     "            if (DictationAsr.isLanguageUserDownloaded(lang)) add(own, Locale.forLanguageTag(lang));\n"
+     "        }\n"
+     "        return new ArrayList<>(own.values());\n"
+     "    }\n"),
+    (f"{DICTATION}/DictationAsr.java",
+     "        Route r = null;\n"
+     "        if (v != null && v.sure) {\n"
+     "            r = routeFor(v.lang, fallback, true); // null: a language no model knows\n"
+     "        } else if (v != null && !(\"other\".equals(v.lang) && v.p >= .6f)) {\n"
+     "            r = routeAmong(DictationLid.languages(), probs, fallback, true); // null: none of the likely ones has a model\n"
+     "        }\n",
+     "        Route r = null;\n"
+     "        // pluma: a language that isn't the person's needs a surer verdict (isHeard); else theirs are compared\n"
+     "        final boolean own = fallback != null && fallback.candidates != null && !fallback.candidates.isEmpty();\n"
+     "        if (v != null && v.sure && (!own || isHeard(v, fallback, speechMs[0]))) {\n"
+     "            r = routeFor(v.lang, fallback, true); // null: a language no model knows\n"
+     "        } else if (v != null && !(\"other\".equals(v.lang) && v.p >= .6f)) {\n"
+     "            final String[] langs = DictationLid.languages();\n"
+     "            if (own && langs != null && langs.length == probs.length) {\n"
+     "                for (int i = 0; i < probs.length; i++) {\n"
+     "                    if (!fallback.candidates.contains(langs[i])) probs[i] = 0;\n"
+     "                }\n"
+     "            }\n"
+     "            r = routeAmong(langs, probs, fallback, true); // null: none of the likely ones has a model\n"
+     "            if (r == null && own) r = fallback;\n"
+     "        }\n"),
+    (f"{DICTATION}/DictationAsr.java",
+     "    /** On a background thread: the route tinylid's verdict on the file gives; without a verdict, {@code fallback}; null\n",
+     "    /** pluma: the language of Pluma's people: first among a recorded message's, its model downloaded ahead. */\n"
+     "    static final String HOME_LANGUAGE = \"ru\";\n"
+     "\n"
+     "    /** pluma: whether tinylid's sure verdict {@code v} after {@code speechMs} of speech is enough to recognize in its\n"
+     "     *  language (and download its model): one of the person's is; another has to be as sure as in a live dictation. */\n"
+     "    static boolean isHeard(DictationLid.Verdict v, Route base, int speechMs) {\n"
+     "        return HOME_LANGUAGE.equals(v.lang) || base != null && base.candidates != null && base.candidates.contains(v.lang)\n"
+     "            || v.p >= Math.max(.6f, DictationLid.minConfidence(speechMs));\n"
+     "    }\n"
+     "\n"
+     "    /** pluma: the Russian model with the VAD, and tinylid, before anyone asks for them: on Wi-Fi with auto-download on.\n"
+     "     *  After the list came and at the app's start; what is here already isn't asked for again. */\n"
+     "    static void preloadHomeLanguage() {\n"
+     "        if (!isLocalTranscriptionAvailable(org.telegram.messenger.UserConfig.selectedAccount) || !DictationModels.canUpdate()) return;\n"
+     "        DictationLid.ensureHere(ApplicationLoader.applicationContext);\n"
+     "        final Model m = modelOf(HOME_LANGUAGE);\n"
+     "        if (m != null && !isDownloaded(m)) download(m, false);\n"
+     "    }\n"
+     "\n"
+     "    /** On a background thread: the route tinylid's verdict on the file gives; without a verdict, {@code fallback}; null\n"),
+    (f"{DICTATION}/DictationLid.java",
+     "    private static void ensure(Context context) {\n"
+     "        ensure(context, DictationAsr.anyManualDownloaded(), true);\n"
+     "    }\n",
+     "    private static void ensure(Context context) {\n"
+     "        ensure(context, DictationAsr.anyManualDownloaded(), true);\n"
+     "    }\n"
+     "\n"
+     "    /** pluma: the file ahead of its first use (DictationAsr.preloadHomeLanguage), not loaded into memory. */\n"
+     "    static void ensureHere(Context context) {\n"
+     "        if (context != null && !file(context.getApplicationContext()).exists()) ensure(context, true, false);\n"
+     "    }\n"),
+    (f"{DICTATION}/DictationLid.java",
+     "    public static void ensureOnStartup(Context context) {\n",
+     "    public static void ensureOnStartup(Context context) {\n"
+     "        DictationAsr.preloadHomeLanguage(); // pluma\n"),
+    (f"{DICTATION}/DictationModels.java",
+     "    private static boolean canUpdate() {\n",
+     "    static boolean canUpdate() { // pluma: the preload asks too\n"),
+    (f"{DICTATION}/DictationModels.java",
+     "                DictationAsr.rebuildModels();\n"
+     "                DictationAsr.notifyChanged();\n",
+     "                DictationAsr.rebuildModels();\n"
+     "                DictationAsr.notifyChanged();\n"
+     "                AndroidUtilities.runOnUIThread(DictationAsr::preloadHomeLanguage); // pluma\n"),
+    (f"{DICTATION}/DictationRecognizer.java",
+     "                final DictationLid.Verdict v = DictationLid.verdict(probs, minP);\n"
+     "                DictationAsr.Route r = null;\n"
+     "                if (v != null && v.sure) {\n",
+     "                final DictationLid.Verdict v = DictationLid.verdict(probs, minP);\n"
+     "                DictationAsr.Route r = null;\n"
+     "                if (v != null && v.sure && (asrStarted || DictationAsr.isHeard(v, route, speechMs))) { // pluma: isHeard\n"),
+    (f"{DICTATION}/DictationRecognizer.java",
+     "        if (v != null && v.sure) {\n"
+     "            if (!asrStarted && !shortPause && speechMs < 1000) return;\n",
+     "        if (v != null && v.sure && (asrStarted || DictationAsr.isHeard(v, route, speechMs))) { // pluma: isHeard\n"
+     "            if (!asrStarted && !shortPause && speechMs < 1000) return;\n"),
+    (f"{DICTATION}/SpeechSettingsActivity.java",
+     "        if (beta) items.add(UItem.asButton(ID_DELETE_TRANSCRIPTIONS,",
+     "        items.add(UItem.asButton(ID_DELETE_TRANSCRIPTIONS, // pluma: in every build\n           "),
+    (f"{DICTATION}/SpeechSettingsActivity.java",
+     "languageRows[languageRows.length - 1].setDivider(deleteShown || beta);",
+     "languageRows[languageRows.length - 1].setDivider(true);"),
+)
+
+
+def speech_language(tree):
+    for rel, old, new in SPEECH_LANGUAGE_EDITS:
+        tree.replace(rel, old, new)
+
+
+def verify_speech_language(tree):
+    for rel, _, new in SPEECH_LANGUAGE_EDITS:
+        if tree.read(rel).count(new) != 1:
+            line = next((x for x in new.splitlines() if "pluma" in x), new.splitlines()[0])
+            raise PatchError(f"{rel}: the language of recorded messages, {line.strip()!r}, is not there")
 
 
 def main(argv=None):
