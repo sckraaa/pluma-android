@@ -4768,8 +4768,8 @@ class MusicTest(unittest.TestCase):
 
     def test_catalog(self):
         files = patch.music_sources()
-        self.assertEqual(set(files), {f"{patch.MUSIC_TREE}/org/telegram/pluma/music/PlumaMusic.java",
-                                      f"{patch.MUSIC_TREE}/org/telegram/pluma/music/PlumaMusicActivity.java"})
+        self.assertEqual(set(files), {f"{patch.MUSIC_TREE}/org/telegram/pluma/music/{name}.java" for name in (
+            "PlumaMusic", "PlumaMusicActivity", "PlumaMusicSchema", "TL_plumaMusic")})
         # Gradle compiles the library module's main source set: the catalog lands in it.
         self.assertEqual(patch.MUSIC_TREE, "TMessagesProj/src/main/java")
         strings = patch.music_strings()
@@ -4961,6 +4961,434 @@ class MusicTest(unittest.TestCase):
                 self.assertFalse(patch.engine_name_found(text))
                 checked += 1
         self.assertGreater(checked, 20)
+
+
+def own_schema():
+    """The lines of music/pluma_own.tl: [(kind, name, id, [(field, type)], result, capability)]."""
+    kind, capability, out = "constructor", None, []
+    for line in patch.MUSIC_SCHEMA.read_text(encoding="utf-8").splitlines():
+        head = re.fullmatch(r"// capability: (\w+ \d+)", line)
+        if head:
+            capability = head.group(1)
+        elif line == "---functions---":
+            kind = "method"
+        elif line and not line.startswith("//"):
+            m = re.fullmatch(r"([\w.]+)#([0-9a-f]{8}) (?:(.*) )?= ([\w.<>]+);", line)
+            if not m:
+                raise AssertionError(f"pluma_own.tl: {line!r}")
+            fields = [tuple(f.split(":", 1)) for f in (m.group(3) or "").split()]
+            out.append((kind, m.group(1), int(m.group(2), 16), fields, m.group(4), capability))
+    return out
+
+
+def tl_id(name, fields, result):
+    """The id of a TL line: the CRC32 of the line without its flags that take no bytes."""
+    fields = "".join(f" {n}:{t}" for n, t in fields if not re.fullmatch(r"flags\.\d+\?true", t))
+    line = f"{name}{fields} = {result}".replace("<", " ").replace(">", " ").replace("  ", " ").strip()
+    return zlib.crc32(line.encode())
+
+
+class MusicSchemaTest(unittest.TestCase):
+    """The Music section's schema (task 143 of the server repository): the classes of the catalog
+    against music/pluma_own.tl, the places of upstream that read them, the capability of
+    initConnection and the messages kept as unsupported."""
+
+    # The types of the schema that TLRPC reads: the catalog's constructors join them.
+    HOOKS = {"MessageMedia": "messageMedia", "InputMedia": "inputMedia", "PrivacyKey": "privacyKey",
+             "InputPrivacyKey": "inputPrivacyKey", "Update": "update"}
+    # Telegram's types the schema's fields and answers have, one constructor of each, with a long.
+    TELEGRAM = {"Photo": 0x50110001, "Document": 0x50110002, "User": 0x50110003, "InputUser": 0x50110004}
+    BOOL_TRUE = 0x997275B5
+    FILES = (patch.TLRPC_JAVA, patch.MESSAGES_STORAGE, patch.MESSAGES_CONTROLLER, patch.MESSAGE_OBJECT,
+             patch.CONNECTIONS_JAVA, patch.CONNECTIONS_CPP, f"{patch.TGNET}/ConnectionsManagerEngine.cpp")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.schema = own_schema()
+        cls.java = patch.music_sources()[f"{patch.MUSIC_TREE}/{patch.MUSIC_PACKAGE}/TL_plumaMusic.java"]
+
+    @classmethod
+    def constructors(cls, result):
+        return [x for x in cls.schema if x[0] == "constructor" and x[4] == result]
+
+    @classmethod
+    def java_type(cls, name):
+        """The class of the catalog, or of TLRPC, that reads a type."""
+        found = cls.constructors(name)
+        if not found:
+            return f"TLRPC.{name}"
+        short = found[0][1].rpartition(".")[2] if len(found) == 1 else None
+        return f"TL_{short}" if short else name.rpartition(".")[2]
+
+    def value(self, kind, present, depth=0):
+        """The bytes of a value of a TL type; present: every optional field, or none."""
+        if kind == "int":
+            return (0x01020304 + depth).to_bytes(4, "little")
+        if kind == "long":
+            return (0xF102030405060708 + depth).to_bytes(8, "little")
+        if kind == "string":
+            data = ("Мэйби Baby " + "ы" * (depth * 60)).encode()
+            head = bytes([len(data)]) if len(data) < 254 else b"\xfe" + len(data).to_bytes(3, "little")
+            return head + data + b"\0" * (-len(head + data) % 4)
+        if kind.startswith("Vector<"):
+            items = [self.value(kind[7:-1], p, depth + 1) for p in ((present, False) if present else ())]
+            return 0x1CB5C415.to_bytes(4, "little") + len(items).to_bytes(4, "little") + b"".join(items)
+        if kind == "Bool":
+            return self.BOOL_TRUE.to_bytes(4, "little")
+        if kind in self.TELEGRAM:
+            return self.TELEGRAM[kind].to_bytes(4, "little") + self.value("long", present, depth)
+        return self.object(self.constructors(kind)[0], present, depth)
+
+    def object(self, line, present, depth=0, spare=0):
+        _, _, number, fields, _, _ = line
+        flags = spare
+        for _, kind in fields:
+            m = re.fullmatch(r"flags\.(\d+)\?.+", kind)
+            if m and present:
+                flags |= 1 << int(m.group(1))
+        out = number.to_bytes(4, "little")
+        for _, kind in fields:
+            m = re.fullmatch(r"flags\.\d+\?(.+)", kind)
+            if kind == "#":
+                out += flags.to_bytes(4, "little")
+            elif not m:
+                out += self.value(kind, present, depth + 1)
+            elif present and m.group(1) != "true":
+                out += self.value(m.group(1), present, depth + 1)
+        return out
+
+    def test_ids(self):
+        # The kept copy is the server's: each id is the CRC32 of its line, all under the capability.
+        self.assertEqual(len([x for x in self.schema if x[0] == "constructor"]), 49)
+        self.assertEqual(len([x for x in self.schema if x[0] == "method"]), 22)
+        for _, name, number, fields, result, capability in self.schema:
+            with self.subTest(name=name):
+                self.assertEqual(f"{number:08x}", f"{tl_id(name, fields, result):08x}")
+                self.assertEqual(capability, "music 1")
+        # The catalog has a class with the id of every line, and no other id.
+        classes = re.findall(r"    public static class TL_(\w+) extends [\w.<>]+ \{\n"
+                             r"        public static final int constructor = 0x([0-9a-f]{8});\n", self.java)
+        self.assertEqual(sorted(classes), sorted((x[1].rpartition(".")[2], f"{x[2]:08x}") for x in self.schema))
+        self.assertEqual(len(re.findall(r"= 0x[0-9a-f]+;", self.java)), len(self.schema))
+
+    # What the classes stand on, as upstream has it, reduced to the bytes.
+    STUBS = {
+        "InputSerializedData": """public interface InputSerializedData {
+    int readInt32(boolean exception);
+    long readInt64(boolean exception);
+    String readString(boolean exception);
+    int remaining();
+}
+""",
+        "OutputSerializedData": """public interface OutputSerializedData {
+    void writeInt32(int value);
+    void writeInt64(long value);
+    void writeString(String s);
+}
+""",
+        "SerializedData": """public class SerializedData implements InputSerializedData, OutputSerializedData {
+    private final java.nio.ByteBuffer in;
+    private final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    public SerializedData() { this(new byte[0]); }
+    public SerializedData(byte[] data) { in = java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN); }
+    public int readInt32(boolean exception) { return in.getInt(); }
+    public long readInt64(boolean exception) { return in.getLong(); }
+    public String readString(boolean exception) {
+        int length = in.get() & 0xff, head = 1;
+        if (length == 254) {
+            length = (in.get() & 0xff) | (in.get() & 0xff) << 8 | (in.get() & 0xff) << 16;
+            head = 4;
+        }
+        final byte[] data = new byte[length];
+        in.get(data);
+        in.position(in.position() + (4 - (head + length) % 4) % 4);
+        return new String(data, java.nio.charset.StandardCharsets.UTF_8);
+    }
+    public int remaining() { return in.remaining(); }
+    public void writeInt32(int value) { for (int i = 0; i < 4; i++) out.write(value >> 8 * i); }
+    public void writeInt64(long value) { for (int i = 0; i < 8; i++) out.write((int) (value >> 8 * i)); }
+    public void writeString(String s) {
+        final byte[] data = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (data.length < 254) {
+            out.write(data.length);
+        } else {
+            writeInt32(254 | data.length << 8);
+        }
+        out.write(data, 0, data.length);
+        while (out.size() % 4 != 0) out.write(0);
+    }
+    public byte[] toByteArray() { return out.toByteArray(); }
+}
+""",
+        "TLObject": """public class TLObject {
+    // The flags the schema has: 0 to 6.
+    public static final int FLAG_0 = 1, FLAG_1 = 2, FLAG_2 = 4, FLAG_3 = 8, FLAG_4 = 16, FLAG_5 = 32, FLAG_6 = 64;
+    public static int setFlag(int flags, int flag, boolean value) { return value ? flags | flag : flags & ~flag; }
+    public static boolean hasFlag(int flags, int flag) { return (flags & flag) != 0; }
+    public void readParams(InputSerializedData stream, boolean exception) { }
+    public void serializeToStream(OutputSerializedData stream) { }
+    public TLObject deserializeResponse(InputSerializedData stream, int constructor, boolean exception) { return null; }
+    protected static <T extends TLObject> T TLdeserialize(Class<T> type, T object, InputSerializedData stream,
+                                                          int constructor, boolean exception) {
+        if (object == null) {
+            throw new RuntimeException(String.format("can't parse magic %x in %s", constructor, type.getName()));
+        }
+        object.readParams(stream, exception);
+        return object;
+    }
+}
+""",
+        "TLMethod": """public abstract class TLMethod<T extends TLObject> extends TLObject {
+    @Override
+    public final TLObject deserializeResponse(InputSerializedData stream, int constructor, boolean exception) {
+        return deserializeResponseT(stream, constructor, exception);
+    }
+    public abstract T deserializeResponseT(InputSerializedData stream, int constructor, boolean exception);
+}
+""",
+        "Vector": """import java.util.ArrayList;
+public class Vector<T extends TLObject> extends TLObject {
+    public static final int constructor = 0x1cb5c415;
+    public interface TLDeserializer<T extends TLObject> { T deserialize(InputSerializedData stream, int constructor, boolean exception); }
+    public interface Reader<T> { T read(); }
+    public ArrayList<T> objects;
+    public static class Strings extends TLObject {
+        public ArrayList<String> values;
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            stream.writeInt32(values.size());
+            for (String value : values) stream.writeString(value);
+        }
+    }
+    @Override
+    public void serializeToStream(OutputSerializedData stream) { serialize(stream, objects); }
+    private static <T> ArrayList<T> list(InputSerializedData stream, int magic, Reader<T> reader) {
+        if (magic != constructor) throw new RuntimeException("not a vector");
+        final ArrayList<T> out = new ArrayList<>();
+        for (int i = stream.readInt32(true); i > 0; i--) out.add(reader.read());
+        return out;
+    }
+    public static <T extends TLObject> Vector<T> TLDeserialize(InputSerializedData stream, int constructor, boolean exception, TLDeserializer<T> d) {
+        final Vector<T> out = new Vector<>();
+        out.objects = list(stream, constructor, () -> d.deserialize(stream, stream.readInt32(exception), exception));
+        return out;
+    }
+    public static Strings TLDeserializeString(InputSerializedData stream, int constructor, boolean exception) {
+        final Strings out = new Strings();
+        out.values = list(stream, constructor, () -> stream.readString(exception));
+        return out;
+    }
+    public static ArrayList<Long> deserializeLong(InputSerializedData stream, boolean exception) {
+        return list(stream, stream.readInt32(exception), () -> stream.readInt64(exception));
+    }
+    public static <T extends TLObject> ArrayList<T> deserialize(InputSerializedData stream, TLDeserializer<T> d, boolean exception) {
+        return list(stream, stream.readInt32(exception), () -> d.deserialize(stream, stream.readInt32(exception), exception));
+    }
+    public static <T extends TLObject> void serialize(OutputSerializedData stream, ArrayList<T> objects) {
+        stream.writeInt32(constructor);
+        stream.writeInt32(objects.size());
+        for (T object : objects) object.serializeToStream(stream);
+    }
+    public static void serializeLong(OutputSerializedData stream, ArrayList<Long> objects) {
+        stream.writeInt32(constructor);
+        stream.writeInt32(objects.size());
+        for (long value : objects) stream.writeInt64(value);
+    }
+}
+""",
+    }
+
+    @classmethod
+    def stub_tlrpc(cls):
+        """TLRPC with the types the schema joins and a constructor of each it has in its fields."""
+        out = ["public class TLRPC {\n    public static final int LAYER = 237;\n"]
+        for name in cls.HOOKS:
+            fields = "public int flags; public String title; " if name.endswith("Media") else ""
+            out.append(f"    public abstract static class {name} extends TLObject {{ {fields}}}\n")
+        out.append("    public static class TL_messageMediaUnsupported extends MessageMedia { }\n"
+                   "    public static class TL_messageMediaEmpty extends MessageMedia { }\n")
+        for name, number in {**cls.TELEGRAM, "Bool": cls.BOOL_TRUE}.items():
+            value = name != "Bool"
+            out.append(f"    public static class {name} extends TLObject {{\n        public long value;\n"
+                       f"        public static {name} TLdeserialize(InputSerializedData stream, int constructor, boolean exception) {{\n"
+                       f"            return TLdeserialize({name}.class, constructor == 0x{number:08x} ? new {name}() : null, stream, constructor, exception);\n"
+                       "        }\n"
+                       f"        @Override public void readParams(InputSerializedData stream, boolean exception) {{ {'value = stream.readInt64(exception); ' if value else ''}}}\n"
+                       f"        @Override public void serializeToStream(OutputSerializedData stream) {{ stream.writeInt32(0x{number:08x}); {'stream.writeInt64(value); ' if value else ''}}}\n"
+                       "    }\n")
+        return "".join(out) + "}\n"
+
+    @unittest.skipUnless(shutil.which("javac") and shutil.which("java"), "no JDK")
+    def test_bytes_on_jvm(self):
+        # Every line of the schema, with all its optional fields and with none, read and written by
+        # the catalog's classes gives the bytes back.
+        lines, expected = [], []
+
+        def add(line, data):
+            lines.append(line)
+            expected.append(data.hex())
+
+        for line in self.schema:
+            kind, name, number, fields, result, _ = line
+            java = "TL_" + name.rpartition(".")[2]
+            for present in (True, False):
+                data = self.object(line, present)
+                if kind == "constructor":
+                    reader = f"hook {self.HOOKS[result]}" if result in self.HOOKS else f"type {self.java_type(result)}"
+                    add(f"{reader} {data.hex()}", data)
+                    if fields and fields[0] == ("flags", "#"):
+                        # A flag of a later server, which takes no bytes, is kept as it came.
+                        later = self.object(line, present, spare=1 << 20)
+                        add(f"{reader} {later.hex()}", later)
+                    continue
+                values = []
+                for field, wide in fields:
+                    m = re.fullmatch(r"flags\.\d+\?(.+)", wide)
+                    if wide == "#" or m and not present:
+                        continue
+                    wide = m.group(1) if m else wide
+                    vector = wide.startswith("Vector<")
+                    item = wide[7:-1] if vector else wide
+                    item = item if item in ("int", "long", "string", "true") else self.java_type(item)
+                    encoded = b"" if wide == "true" else self.value(wide, present, 1)
+                    values.append(f"{field}|{'[' if vector else ''}{item}|{encoded.hex()}")
+                add(" ".join(["method", java, *values]), data)
+                answer = self.value(result, present)
+                add(f"response {java} {answer.hex()}", answer)
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            files = {f"{name}.java": f"package org.telegram.tgnet;\n\n{text}" for name, text in self.STUBS.items()}
+            files["TLRPC.java"] = f"package org.telegram.tgnet;\n\n{self.stub_tlrpc()}"
+            files["TL_plumaMusic.java"] = self.java
+            files["PlumaMusicSchema.java"] = patch.music_sources()[patch.MUSIC_SCHEMA_JAVA]
+            files["PlumaMusicSchemaTest.java"] = (ROOT / "ci" / "PlumaMusicSchemaTest.java").read_text(encoding="utf-8")
+            for name, text in files.items():
+                (root / name).write_text(text, encoding="utf-8")
+            build = subprocess.run(["javac", "-encoding", "UTF-8", "-d", str(root / "out"), *(str(root / name) for name in files)],
+                                   capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run(["java", "-cp", str(root / "out"), "org.telegram.pluma.music.PlumaMusicSchemaTest"],
+                                 input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stderr)
+        got = run.stdout.split()
+        self.assertEqual(len(got), len(lines))
+        for line, want, have in zip(lines, expected, got):
+            with self.subTest(line=" ".join(line.split(" ")[:2])):
+                self.assertEqual(have, want)
+
+    def upstream(self, root):
+        """Files made of what the edits expect of upstream's."""
+        files = dict.fromkeys(self.FILES, "")
+        for rel, old, _ in patch.MUSIC_SCHEMA_EDITS:
+            files[rel] += old
+        for old, _, count in patch.MUSIC_UNSUPPORTED:
+            files[patch.MESSAGE_OBJECT] += (old + "\n") * count
+        for rel, text in patch.MUSIC_INIT_USES:
+            files[rel] += text
+        files[patch.CONNECTIONS_CPP] += "            auto request = new initConnection();\n" + patch.MUSIC_PARAMS_BEFORE
+        files.update(patch.music_sources())
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return patch.Tree(root)
+
+    def test_capability_is_gated(self):
+        # Until the app shows the section's media (task 156 raises it) the build declares nothing.
+        source = patch.music_sources()[patch.MUSIC_SCHEMA_JAVA]
+        self.assertEqual(patch.music_capability(source), 0)
+        for version in (0, 1):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as d:
+                tree = self.upstream(pathlib.Path(d))
+                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 0;", f"CAPABILITY = {version};"))
+                patch.music_schema(tree)
+                patch.verify_music_schema(tree)
+                cpp = tree.read(patch.CONNECTIONS_CPP)
+                self.assertIn(f"    constexpr int32_t plumaMusicCapability = {version};\n    if (plumaMusicCapability > 0) {{\n", cpp)
+                self.assertEqual(cpp.count('objectValue->key = "pluma_music";'), 1)
+                # tgnet and the catalog say the same version.
+                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 0;", f"CAPABILITY = {1 - version};"))
+                with self.assertRaisesRegex(patch.PatchError, "does not say pluma_music once"):
+                    patch.verify_music_schema(tree)
+        with self.assertRaisesRegex(patch.PatchError, "CAPABILITY 2, music/pluma_own.tl has"):
+            patch.music_capability(source.replace("CAPABILITY = 0;", "CAPABILITY = 2;"))
+        with self.assertRaisesRegex(patch.PatchError, "0 definitions"):
+            patch.music_capability("")
+
+    def test_damage(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.upstream(pathlib.Path(d))
+            with self.assertRaises(patch.PatchError):
+                patch.verify_music_schema(tree)
+            patch.music_schema(tree)
+            patch.verify_music_schema(tree)
+            damage = [(rel, new, old) for rel, old, new in patch.MUSIC_SCHEMA_EDITS]
+            damage += [(patch.MESSAGE_OBJECT, new, old) for old, new, _ in patch.MUSIC_UNSUPPORTED]
+            damage += [(patch.CONNECTIONS_CPP, '"pluma_music"', '"pluma_cdn"'),
+                       (patch.CONNECTIONS_JAVA, "native_init(currentAccount, ", "native_start(currentAccount, "),
+                       # Another initConnection, whose params the patch would not know.
+                       (patch.CONNECTIONS_CPP, "new initConnection();\n", "new initConnection();\n new initConnection();\n"),
+                       (patch.CONNECTIONS_CPP, "(createInitParams());\n", "(createParams());\n")]
+            for rel, new, old in damage:
+                with self.subTest(rel=rel, damage=new.strip().splitlines()[-1][:60]):
+                    text = tree.read(rel)
+                    self.assertIn(new, text)
+                    tree.write(rel, text.replace(new, old, 1))
+                    with self.assertRaises(patch.PatchError):
+                        patch.verify_music_schema(tree)
+                    tree.write(rel, text)
+            patch.verify_music_schema(tree)
+
+    @unittest.skipUnless((UPSTREAM / "TMessagesProj").is_dir(), "no ./upstream (ci/fetch-upstream.sh)")
+    def test_real_upstream(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for rel in self.FILES:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(UPSTREAM / rel, root / rel)
+            for p in (UPSTREAM / patch.TGNET).glob("*.cpp"):
+                shutil.copyfile(p, root / patch.TGNET / p.name)
+            for rel, text in patch.music_sources().items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+            tree = patch.Tree(root)
+            # No layer has an id of the section (the switches of TLRPC and its classes).
+            tlrpc = tree.read(patch.TLRPC_JAVA).lower()
+            for _, name, number, *_ in self.schema:
+                self.assertNotIn(f"0x{number:x};", tlrpc, name)
+                self.assertNotIn(f"0x{number:x}:", tlrpc, name)
+            # The param goes beside the server's other one (cdn_https), as patch() has them.
+            for rel, old, new in patch.CDN_HTTPS_EDITS:
+                if rel == patch.CONNECTIONS_CPP:
+                    tree.replace(rel, old, new)
+            before = {rel: tree.read(rel) for rel in self.FILES}
+            patch.music_schema(tree)
+            patch.verify_music_schema(tree)
+            params = tree.read(patch.CONNECTIONS_CPP)
+            start = params.index("JSONValue *ConnectionsManager::createInitParams() {\n")
+            body = params[start:params.index("\n}\n", start)]
+            self.assertEqual(re.findall(r'objectValue->key = "(\w+)";', body),
+                             ["device_token", "data", "installer", "package_id", "tz_offset", "pluma_cdn", "pluma_music", "perf_cat"])
+            # What takes the params: tgnet's initConnection and the engine's, which is off.
+            self.assertEqual(sum(p.read_text(encoding="utf-8", errors="replace").count("(createInitParams())")
+                                 for p in (root / patch.TGNET).glob("*.cpp")), 2)
+            # Upstream measures an unsupported message by the layer in these places alone.
+            self.assertEqual(before[patch.MESSAGES_STORAGE].count("TLRPC.LAYER"), 2)
+            self.assertNotIn("TLRPC.LAYER", tree.read(patch.MESSAGES_STORAGE))
+            self.assertEqual(tree.read(patch.MESSAGES_CONTROLLER).count(patch.MUSIC_STAMP), 1)
+            # Taken back, the edits leave upstream's files.
+            for rel in self.FILES:
+                text = tree.read(rel)
+                for r, old, new in patch.MUSIC_SCHEMA_EDITS:
+                    if r == rel:
+                        text = text.replace(new, old)
+                if rel == patch.MESSAGE_OBJECT:
+                    for old, new, _ in patch.MUSIC_UNSUPPORTED:
+                        text = text.replace(new, old)
+                if rel == patch.CONNECTIONS_CPP:
+                    text = text.replace(patch._music_params(0), "")
+                with self.subTest(file=rel):
+                    self.assertEqual(text, before[rel])
 
 
 if __name__ == "__main__":

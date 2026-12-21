@@ -21,7 +21,8 @@ only in a server build, maps drawn by MapLibre from the server's tiles with
 no source on Google's maps and no key for them in a manifest, folders with
 Pluma's name, Premium's gradient in the palette's sage, News shown only by the
 server's config, the Music section's sources as music/ has them, with no
-address but Pluma's and its texts in every bundled language).
+address but Pluma's and its texts in every bundled language, its schema read by
+TLRPC and said in initConnection only by a build that shows it).
 
 Standard library only, so the CI and a developer machine run it as is.
 """
@@ -450,6 +451,7 @@ def patch(tree, c):
     feature_defaults(tree)
     speech_language(tree)
     music(tree)
+    music_schema(tree)
 
 
 # --- the server's edges -------------------------------------------------------
@@ -7621,6 +7623,7 @@ def verify(tree, c):
     verify_feature_defaults(tree)
     verify_speech_language(tree)
     verify_music(tree)
+    verify_music_schema(tree)
 
 
 
@@ -14817,6 +14820,173 @@ def verify_music(tree):
         raise PatchError(f"R.string.{sorted(used - set(strings))[0]}: not in music/strings.json")
     if set(strings) - used:
         raise PatchError(f"music/strings.json: {sorted(set(strings) - used)[0]} is used nowhere")
+
+
+# --- The Music section's schema ---------------------------------------------------
+# Task 143 of the server repository (ADR 0077, sections 6 and 8). The section has
+# constructors and methods of its own, which no layer of Telegram has:
+# music/pluma_own.tl is the server's file of them (tools/tllayergen/schema), kept
+# here as it is, and TL_plumaMusic.java of the catalog has a class for each line.
+# The edits (lines of the pinned upstream):
+# - TLRPC asks the catalog for the constructors that join its types where its own
+#   switch has none: the media of a message (TLRPC.java 59707), of a request
+#   (30203), the privacy keys (5060, 11038) and the updates (32053-32057). A
+#   message is kept in the database as it was read, so its media are read back
+#   the same way; what an older version kept stays as readable as it was.
+# - tgnet says pluma_music in the params of initConnection. createInitParams
+#   (ConnectionsManager.cpp 3290) is the one place that builds them, for tgnet
+#   (3376) and for the engine Pluma keeps off (ConnectionsManagerEngine.cpp 282),
+#   and every account's network, whatever started the process (a push too), goes
+#   through the one native_init of ConnectionsManager.java. tgnet sends
+#   initConnection once for a version of the app (Request.cpp 80-82), which
+#   versionCode is; self_update() raises it with every build.
+# - The version said is PlumaMusicSchema.CAPABILITY of the catalog; 0, a build that
+#   cannot show the section's media, says nothing.
+# - A message kept as unsupported carries the schema it was unsupported by
+#   (MessagesStorage.java 16422, 16426), and is asked for again once when that is
+#   older than the build's (MessagesController.java 10260). Upstream takes the
+#   layer; the build's stamp also grows with the capability, so the messages the
+#   server hid from the previous build come back after the update. The old value,
+#   the layer alone, reads as a lower stamp: no migration.
+# - The section's media look unsupported in a chat and in the list of chats
+#   until their bubbles come (task 150).
+MUSIC_SCHEMA = MUSIC / "pluma_own.tl"
+MUSIC_SCHEMA_JAVA = f"{MUSIC_TREE}/{MUSIC_PACKAGE}/PlumaMusicSchema.java"
+MUSIC_TL = "org.telegram.pluma.music.TL_plumaMusic"
+MUSIC_STAMP = "org.telegram.pluma.music.PlumaMusicSchema.unsupportedStamp()"
+MUSIC_CAPABILITY = re.compile(r"(?m)^    public static final int CAPABILITY = (\d+);$")
+MUSIC_PARAM = "pluma_music"
+TGNET = "TMessagesProj/jni/tgnet"
+CONNECTIONS_JAVA = f"{JAVA}/tgnet/ConnectionsManager.java"
+MESSAGES_STORAGE = f"{JAVA}/messenger/MessagesStorage.java"
+
+
+def _music_constructor(kind, indent=" " * 12):
+    return (f"{indent}if (result == null) {{\n"
+            f"{indent}    result = {MUSIC_TL}.{kind}FromConstructor(constructor); // pluma: the Music section\n"
+            f"{indent}}}\n")
+
+
+MUSIC_SCHEMA_EDITS = (
+    (TLRPC_JAVA,
+     "            result = TLdeserialize(MessageMedia.class, result, stream, constructor, exception);\n",
+     _music_constructor("messageMedia")
+     + "            result = TLdeserialize(MessageMedia.class, result, stream, constructor, exception);\n"),
+    (TLRPC_JAVA,
+     "            return TLdeserialize(InputMedia.class, fromConstructor(constructor), stream, constructor, exception);\n",
+     "            InputMedia result = fromConstructor(constructor);\n"
+     + _music_constructor("inputMedia")
+     + "            return TLdeserialize(InputMedia.class, result, stream, constructor, exception);\n"),
+    (TLRPC_JAVA,
+     "            return TLdeserialize(PrivacyKey.class, result, stream, constructor, exception);\n",
+     _music_constructor("privacyKey")
+     + "            return TLdeserialize(PrivacyKey.class, result, stream, constructor, exception);\n"),
+    (TLRPC_JAVA,
+     "            return TLdeserialize(InputPrivacyKey.class, result, stream, constructor, exception);\n",
+     _music_constructor("inputPrivacyKey")
+     + "            return TLdeserialize(InputPrivacyKey.class, result, stream, constructor, exception);\n"),
+    (TLRPC_JAVA,
+     "            Update result = fromConstructor(constructor);\n",
+     "            Update result = fromConstructor(constructor);\n" + _music_constructor("update")),
+    (MESSAGES_STORAGE,
+     "            if (message.media.bytes.length == 0) {\n"
+     "                message.media.bytes = Utilities.intToBytes(TLRPC.LAYER);\n",
+     "            if (message.media.bytes.length == 0) {\n"
+     f"                message.media.bytes = Utilities.intToBytes({MUSIC_STAMP}); // pluma\n"),
+    (MESSAGES_STORAGE,
+     "            message.media = new TLRPC.TL_messageMediaUnsupported_old();\n"
+     "            message.media.bytes = Utilities.intToBytes(TLRPC.LAYER);\n",
+     "            message.media = new TLRPC.TL_messageMediaUnsupported_old();\n"
+     f"            message.media.bytes = Utilities.intToBytes({MUSIC_STAMP}); // pluma\n"),
+    (MESSAGES_CONTROLLER,
+     "Utilities.bytesToInt(MessageObject.getMedia(message).bytes) < TLRPC.LAYER)",
+     f"Utilities.bytesToInt(MessageObject.getMedia(message).bytes) < {MUSIC_STAMP})"),
+)
+# How MessageObject tells an unsupported message: its type, its texts and
+# isUnsupported(). (the text, the text instead of it, how many times).
+MUSIC_UNSUPPORTED = (
+    ("getMedia(messageOwner) instanceof TLRPC.TL_messageMediaUnsupported",
+     "org.telegram.pluma.music.PlumaMusicSchema.isUnsupported(getMedia(messageOwner))", 5),
+    ("        } else if (media instanceof TLRPC.TL_messageMediaUnsupported) {\n",
+     "        } else if (org.telegram.pluma.music.PlumaMusicSchema.isUnsupported(media)) {\n", 1),
+)
+MUSIC_PARAMS_BEFORE = "\n    if (currentPerformanceClass != -1) {\n        objectValue = new TL_jsonObjectValue();\n"
+# What the param relies on: one initConnection in tgnet, whose params come from
+# one place, and one native_init, with the app's versionCode as the version.
+MUSIC_INIT_USES = (
+    (CONNECTIONS_CPP, "JSONValue *ConnectionsManager::createInitParams() {\n"),
+    (CONNECTIONS_CPP, "            request->params = std::unique_ptr<JSONValue>(createInitParams());\n"),
+    (CONNECTIONS_JAVA, "        init(SharedConfig.buildVersion(), TLRPC.LAYER, "),
+    (CONNECTIONS_JAVA, "        native_init(currentAccount, "),
+)
+
+
+def music_capability(text):
+    """The version of the capability the catalog declares; 0 is none."""
+    found = MUSIC_CAPABILITY.findall(text)
+    if len(found) != 1:
+        raise PatchError(f"{MUSIC_SCHEMA_JAVA}: {len(found)} definitions of CAPABILITY")
+    version = int(found[0])
+    known = [int(v) for v in re.findall(r"(?m)^// capability: music (\d+)$", MUSIC_SCHEMA.read_text(encoding="utf-8"))]
+    if version > max(known, default=0):
+        raise PatchError(f"{MUSIC_SCHEMA_JAVA}: CAPABILITY {version}, music/pluma_own.tl has {known}")
+    return version
+
+
+def _music_params(version):
+    """The param of initConnection, before the last one of createInitParams."""
+    return ("\n    // pluma: the version of the Music section's schema this build shows, PlumaMusicSchema.CAPABILITY;\n"
+            "    // 0 says nothing, and the server sends none of its constructors.\n"
+            f"    constexpr int32_t plumaMusicCapability = {version};\n"
+            "    if (plumaMusicCapability > 0) {\n"
+            "        objectValue = new TL_jsonObjectValue();\n"
+            "        jsonObject->value.push_back(std::unique_ptr<TL_jsonObjectValue>(objectValue));\n"
+            "        jsonNumber = new TL_jsonNumber();\n"
+            "        jsonNumber->value = plumaMusicCapability;\n"
+            f'        objectValue->key = "{MUSIC_PARAM}";\n'
+            "        objectValue->value = std::unique_ptr<JSONValue>(jsonNumber);\n"
+            "    }\n")
+
+
+def music_schema(tree):
+    version = music_capability(tree.read(MUSIC_SCHEMA_JAVA))
+    for rel, text in MUSIC_INIT_USES:
+        tree.expect(rel, text)
+    for rel, old, new in MUSIC_SCHEMA_EDITS:
+        tree.replace(rel, old, new)
+    for old, new, count in MUSIC_UNSUPPORTED:
+        tree.replace(MESSAGE_OBJECT, old, new, count)
+    tree.replace(CONNECTIONS_CPP, MUSIC_PARAMS_BEFORE, _music_params(version) + MUSIC_PARAMS_BEFORE)
+
+
+def verify_music_schema(tree):
+    for rel, old, new in MUSIC_SCHEMA_EDITS:
+        text = tree.read(rel)
+        if text.count(new) != 1 or text.count(old) != new.count(old):
+            raise PatchError(f"{rel}: the schema of the Music section, {new.strip().splitlines()[-1].strip()!r}, is not there")
+    message = tree.read(MESSAGE_OBJECT)
+    if "TL_messageMediaUnsupported" in message:
+        raise PatchError(f"{MESSAGE_OBJECT}: an unsupported message is not told by PlumaMusicSchema")
+    for old, new, count in MUSIC_UNSUPPORTED:
+        if message.count(new) != count:
+            raise PatchError(f"{MESSAGE_OBJECT}: {message.count(new)} occurrences of {new!r}, expected {count}")
+    # The layer alone is no measure of an unsupported message any more.
+    if "intToBytes(TLRPC.LAYER)" in tree.read(MESSAGES_STORAGE):
+        raise PatchError(f"{MESSAGES_STORAGE}: an unsupported message is kept under the layer alone")
+    for rel, text in MUSIC_INIT_USES:
+        tree.expect(rel, text)
+    # One initConnection, its params from createInitParams, the param there once with
+    # the catalog's version.
+    tgnet = {p.name: p.read_text(encoding="utf-8", errors="replace")
+             for p in sorted((tree.root / TGNET).glob("*.cpp"))}
+    built = sum(text.count("new initConnection()") for text in tgnet.values())
+    if built != 1:
+        raise PatchError(f"{TGNET}: {built} places build initConnection, expected 1")
+    said = {name: text.count(f'"{MUSIC_PARAM}"') for name, text in tgnet.items() if f'"{MUSIC_PARAM}"' in text}
+    params = _music_params(music_capability(tree.read(MUSIC_SCHEMA_JAVA))) + MUSIC_PARAMS_BEFORE
+    if said != {"ConnectionsManager.cpp": 1} or tree.read(CONNECTIONS_CPP).count(params) != 1:
+        raise PatchError(f"{CONNECTIONS_CPP}: initConnection does not say {MUSIC_PARAM} once, "
+                         "as PlumaMusicSchema.CAPABILITY has it")
 
 
 def main(argv=None):
