@@ -20,7 +20,8 @@ colours on the call screens, the server's HTTPS CDN reached over https://
 only in a server build, maps drawn by MapLibre from the server's tiles with
 no source on Google's maps and no key for them in a manifest, folders with
 Pluma's name, Premium's gradient in the palette's sage, News shown only by the
-server's config).
+server's config, the Music section's sources as music/ has them, with no
+address but Pluma's and its texts in every bundled language).
 
 Standard library only, so the CI and a developer machine run it as is.
 """
@@ -448,6 +449,7 @@ def patch(tree, c):
     voice_colours(tree)
     feature_defaults(tree)
     speech_language(tree)
+    music(tree)
 
 
 # --- the server's edges -------------------------------------------------------
@@ -7618,6 +7620,7 @@ def verify(tree, c):
     verify_voice_colours(tree)
     verify_feature_defaults(tree)
     verify_speech_language(tree)
+    verify_music(tree)
 
 
 
@@ -14511,6 +14514,309 @@ def verify_speech_language(tree):
         if tree.read(rel).count(new) != 1:
             line = next((x for x in new.splitlines() if "pluma" in x), new.splitlines()[0])
             raise PatchError(f"{rel}: the language of recorded messages, {line.strip()!r}, is not there")
+
+
+# --- The Music section -----------------------------------------------------------
+# Task 141 of the server repository (ADR 0077, sections 11 and 12). The section is
+# code of its own, too large to be strings of this script: real sources in music/
+# of this repository, which the patch copies into the app and Gradle compiles with
+# it (ci/build.sh, the build job of CI).
+# - music/java goes to TMessagesProj/src/main/java as it is: the package
+#   org.telegram.pluma.music, which upstream does not have; no file of upstream is
+#   replaced, and the package holds the catalog's files alone.
+# - music/strings.json is the section's table of texts, {key: {language: text}}:
+#   the shape of a pack of the server's pkg/langpack/own.json, which has them in
+#   every language of the server's packs; here, every language the app bundles
+#   and no other. The texts are the pack's (an apostrophe as it is), turned into
+#   resource text here.
+# - The texts the user sees are keys of the table: a literal given to a method
+#   that shows text fails the check, and so does a key of the section the table
+#   lacks, or a key of the table nothing uses.
+# - The section talks to Pluma only (ADR 0077, section 12): no string literal of
+#   the catalog and no text of the table may name a host, an IP address or a URL,
+#   except what MUSIC_HOSTS_ALLOWED allows; the addresses of Pluma come from the
+#   server.
+# - The name of the engine behind the section never shows (ENGINE_NAME_SHA256).
+MUSIC = pathlib.Path(__file__).resolve().parent.parent / "music"
+MUSIC_JAVA = MUSIC / "java"
+MUSIC_STRINGS = MUSIC / "strings.json"
+MUSIC_PACKAGE = "org/telegram/pluma/music"
+MUSIC_TREE = f"{MAIN}/java"
+MUSIC_KEY = re.compile(r"PlumaMusic[A-Za-z0-9_]*")
+MUSIC_KEY_USE = re.compile(r"\bR\.string\.(PlumaMusic[A-Za-z0-9_]*)\b")
+# The language of the table and the folder of strings.xml the app bundles it in.
+MUSIC_FOLDERS = {"en": "values", "ar": "values-ar", "de": "values-de", "es": "values-es", "it": "values-it",
+                 "ko": "values-ko", "nl": "values-nl", "pt-br": "values-pt-rBR", "ru": "values-ru",
+                 "uk": "values-uk"}
+# The hosts the section may name, Pluma's own: none yet, the server gives them.
+MUSIC_HOSTS_ALLOWED = frozenset()
+# The methods that show the text they are given. A literal with a letter in their
+# arguments is a text the user sees, which must be a key of the table instead.
+MUSIC_TEXT_SINKS = re.compile(
+    r"\b(?:setText|setTitle|setSubtitle|setHint|setContentDescription|setMessage|setPositiveButton"
+    r"|setNegativeButton|setNeutralButton|setButton|makeText|addItem|addSubItem|setTextAndIcon|setTextAndValue"
+    r"|setTextAndCheck|setTextAndValueAndIcon|createSimpleBulletin|createErrorBulletin|showSimpleAlert"
+    r"|showSimpleToast)\s*\(")
+# A key of the language pack by its name instead of R.string: the check could
+# not see it.
+MUSIC_KEY_BY_NAME = re.compile(r"\bLocaleController\s*\.\s*(?:getString|formatString|formatPluralString\w*)"
+                               r"\s*\(\s*\"")
+JAVA_TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"""(.*?)"""|"((?:[^"\\\n]|\\.)*)"|\'(?:[^\'\\\n]|\\.)*\'', re.S)
+JAVA_UNICODE_ESCAPE = re.compile(r"\\u+([0-9A-Fa-f]{4})")
+
+# Addresses in a text. A host name is a dotted name whose last label is a
+# top-level domain this check knows: every country's and the common generic
+# ones. A dotted name of the code (a package, a class, a file) ends otherwise.
+ADDRESS_COUNTRY_TLDS = frozenset("""
+ac ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bm bn bo bq br bs bt bv bw by
+bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg er es et eu fi fj fk
+fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir
+is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mg mh mk ml
+mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn
+pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st su sv sx sy sz tc td tf
+tg th tj tk tl tm tn to tr tt tv tw tz ua ug uk us uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw
+""".split())
+ADDRESS_GENERIC_TLDS = frozenset("""
+com net org info biz name pro edu gov mil int arpa aero asia cat coop jobs mobi museum post tel travel xxx
+app dev page cloud online site website web space store shop tech top xyz club live stream video audio music
+radio media news blog link click world today life fun digital network services systems solutions agency
+studio design art email zone one global group company center academy expert guru support host hosting
+download watch tube movie film show photo photos pics pictures gallery social chat game games play band fans
+rocks ninja lol wtf local localdomain internal lan home onion test example invalid google youtube apple
+amazon microsoft yandex spotify deezer
+""".split())
+ADDRESS_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://([^/?#\s\"'\\]*)", re.I)
+ADDRESS_SCHEME = re.compile(r"(?<![\w.+-])(?:https?|wss?|s?ftps?|rtmps?|rtsp|mailto)(?![\w+-])", re.I)
+ADDRESS_IPV4 = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])")
+ADDRESS_IPV6 = re.compile(r"(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:.])")
+ADDRESS_HOST = re.compile(r"(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63})(?![\w-])", re.I)
+ADDRESS_LOCALHOST = re.compile(r"(?<![\w.-])localhost(?![\w-])", re.I)
+
+# The name of the engine behind the Music section (ADR 0077, section 3) never
+# shows: in the app, in its strings and in this repository. Its terms forbid the
+# name, and the check carries only its SHA-256, so as not to name it either. Words
+# are split at changes of case and at anything but letters and digits.
+ENGINE_NAME_SHA256 = "e5cd9f39c603e01d4b322fdd96c2fc0e385bf4eaebee85e5682879c6ae4f3a57"
+WORD_PART = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+")
+
+
+def engine_name_found(text):
+    """Whether text names the engine of the Music section."""
+    for word in re.findall(r"[A-Za-z0-9]+", text):
+        for part in WORD_PART.findall(word):
+            if hashlib.sha256(part.lower().encode()).hexdigest() == ENGINE_NAME_SHA256:
+                return True
+    return False
+
+
+def addresses(text):
+    """The host names, IP addresses and URLs text names, but those
+    MUSIC_HOSTS_ALLOWED allows."""
+    allowed = MUSIC_HOSTS_ALLOWED
+    found = []
+    for m in ADDRESS_URL.finditer(text):
+        host = m.group(1).rpartition("@")[2]
+        host = host[1:host.find("]")] if host.startswith("[") else host.partition(":")[0]
+        if host.lower() not in allowed:
+            found.append(m.group(0))
+    rest = ADDRESS_URL.sub(" ", text)
+    found += [m.group(0) for m in ADDRESS_SCHEME.finditer(rest)]
+    for regex in (ADDRESS_IPV4, ADDRESS_IPV6):
+        for m in regex.finditer(rest):
+            try:
+                ipaddress.ip_address(m.group(0))
+            except ValueError:
+                continue
+            if m.group(0).lower() not in allowed:
+                found.append(m.group(0))
+    for m in ADDRESS_HOST.finditer(rest):
+        tld = m.group(1).lower()
+        if (tld in ADDRESS_COUNTRY_TLDS or tld in ADDRESS_GENERIC_TLDS) and m.group(0).lower() not in allowed:
+            found.append(m.group(0))
+    found += [m.group(0) for m in ADDRESS_LOCALHOST.finditer(rest) if m.group(0).lower() not in allowed]
+    return found
+
+
+def java_literals(text):
+    """The string literals of Java source, comments aside, with their unicode
+    escapes read."""
+    out = []
+    for m in JAVA_TOKEN.finditer(JAVA_UNICODE_ESCAPE.sub(lambda e: chr(int(e.group(1), 16)), text)):
+        if m.group(1) is not None or m.group(2) is not None:
+            out.append(m.group(1) if m.group(1) is not None else m.group(2))
+    return out
+
+
+def _call_arguments(text, start):
+    """What lies between the parenthesis that opens at start - 1 and the one
+    that closes it."""
+    depth = 1
+    for i in range(start, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start:i]
+    return text[start:]
+
+
+def java_user_texts(text):
+    """The literals with a letter given to a method that shows text, and the
+    keys of the language pack given by their name."""
+    literals = []
+
+    def mask(m):
+        if m.group(0).startswith("/"):
+            return " "
+        if m.group(1) is None and m.group(2) is None:
+            return "''"
+        literals.append(m.group(1) if m.group(1) is not None else m.group(2))
+        return f'"\0{len(literals) - 1}\0"'
+
+    masked = JAVA_TOKEN.sub(mask, JAVA_UNICODE_ESCAPE.sub(lambda e: chr(int(e.group(1), 16)), text))
+    found = [m.group(0) for m in MUSIC_KEY_BY_NAME.finditer(masked)]
+    for m in MUSIC_TEXT_SINKS.finditer(masked):
+        for index in re.findall(r'"\0(\d+)\0"', _call_arguments(masked, m.end())):
+            literal = literals[int(index)]
+            if any(ch.isalpha() for ch in literal):
+                found.append(f'{m.group(0)}"{literal}"')
+    return found
+
+
+def music_sources():
+    """{path in the tree: text} of the catalog, music/java."""
+    files = {}
+    for p in sorted(MUSIC_JAVA.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(MUSIC_JAVA).as_posix()
+        if p.suffix != ".java" or not rel.startswith(MUSIC_PACKAGE + "/"):
+            raise PatchError(f"music/java/{rel}: the catalog holds Java sources of {MUSIC_PACKAGE} alone")
+        text = p.read_text(encoding="utf-8")
+        package = rel.rpartition("/")[0].replace("/", ".")
+        if not re.match(rf"package {re.escape(package)};\n", text):
+            raise PatchError(f"music/java/{rel}: not in the package of its folder, {package}")
+        files[f"{MUSIC_TREE}/{rel}"] = text
+    if not files:
+        raise PatchError("music/java: no sources")
+    return files
+
+
+def music_strings():
+    """{key: {folder: resource text}} of music/strings.json, checked: every key
+    of the section in every language the app bundles, with the format of the
+    English, naming no address and not the engine."""
+    try:
+        table = json.loads(MUSIC_STRINGS.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise PatchError(f"music/strings.json: {e}")
+    if not isinstance(table, dict) or not table:
+        raise PatchError("music/strings.json: not a table of keys")
+    out = {}
+    for key, texts in table.items():
+        if not MUSIC_KEY.fullmatch(key):
+            raise PatchError(f"music/strings.json: {key} is not a key of the section (PlumaMusic...)")
+        if not isinstance(texts, dict) or set(texts) != set(MUSIC_FOLDERS):
+            have = ", ".join(sorted(texts)) if isinstance(texts, dict) else "none"
+            raise PatchError(f"music/strings.json: {key} has {have}; the app bundles {', '.join(sorted(MUSIC_FOLDERS))}")
+        out[key] = {}
+        for language, text in texts.items():
+            where = f"music/strings.json: {key} in {language}"
+            if not isinstance(text, str) or not text.strip():
+                raise PatchError(f"{where}: no text")
+            if format_specs(text) != format_specs(texts["en"]):
+                raise PatchError(f"{where}: the format {text!r} is not the English one")
+            if addresses(text):
+                raise PatchError(f"{where}: names {addresses(text)[0]!r}; the section talks to Pluma only")
+            if engine_name_found(text):
+                raise PatchError(f"{where}: names the engine")
+            if re.search(r"(?i)telegram|телеграм", text):
+                raise PatchError(f"{where}: names Telegram")
+            try:
+                resource = resource_text(text)
+            except PatchError as e:
+                raise PatchError(f"{where}: {e}")
+            if not valid_resource_text(resource):
+                raise PatchError(f"{where}: not resource text: {text[:80]!r}")
+            out[key][MUSIC_FOLDERS[language]] = resource
+    return out
+
+
+def _music_line(key, text):
+    return f'    <string name="{key}">{text}</string>\n'
+
+
+def check_music_sources(files, keys):
+    """The catalog's sources: no address in a literal, no text the user sees
+    outside the table, every key of the section in the table, no engine."""
+    for rel, text in files.items():
+        if engine_name_found(rel) or engine_name_found(text):
+            raise PatchError(f"{rel}: names the engine of the Music section")
+        for literal in java_literals(text):
+            found = addresses(literal)
+            if found:
+                raise PatchError(f"{rel}: the literal {literal[:80]!r} names {found[0]!r}; "
+                                 "the Music section talks to Pluma only")
+        texts = java_user_texts(text)
+        if texts:
+            raise PatchError(f"{rel}: {texts[0][:80]!r} shows a text that is not a key of music/strings.json")
+        for key in MUSIC_KEY_USE.findall(text):
+            if key not in keys:
+                raise PatchError(f"{rel}: R.string.{key} is not in music/strings.json")
+
+
+def music(tree):
+    files = music_sources()
+    strings = music_strings()
+    check_music_sources(files, strings)
+    # Everything checked before anything is written: no file of the catalog and
+    # no key of the table is upstream's.
+    package = tree.root / MUSIC_TREE / MUSIC_PACKAGE
+    if package.is_file() or (package.is_dir() and any(p.is_file() for p in package.rglob("*"))):
+        raise PatchError(f"{MUSIC_TREE}/{MUSIC_PACKAGE}: upstream has the package of the Music section")
+    xml = {p.parent.name: str(p.relative_to(tree.root)) for p in sorted((tree.root / RES).glob("values*/strings.xml"))}
+    if set(xml) != set(MUSIC_FOLDERS.values()):
+        raise PatchError(f"{RES}: strings.xml in {', '.join(sorted(xml))}, music/strings.json has "
+                         f"{', '.join(sorted(MUSIC_FOLDERS.values()))}")
+    for rel in xml.values():
+        for key in strings:
+            if f'<string name="{key}">' in tree.read(rel):
+                raise PatchError(f"{rel}: upstream has a string {key}")
+    for rel, text in files.items():
+        (tree.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        tree.write(rel, text)
+    for folder, rel in xml.items():
+        tree.replace(rel, "</resources>",
+                     "".join(_music_line(key, texts[folder]) for key, texts in strings.items()) + "</resources>")
+
+
+def verify_music(tree):
+    files = music_sources()
+    strings = music_strings()
+    package = tree.root / MUSIC_TREE / MUSIC_PACKAGE
+    there = {p.relative_to(tree.root).as_posix() for p in package.rglob("*") if p.is_file()} if package.is_dir() else set()
+    if there != set(files):
+        raise PatchError(f"{MUSIC_TREE}/{MUSIC_PACKAGE}: {', '.join(sorted(there ^ set(files))[:3])} "
+                         "differ from the catalog of the Music section (music/java)")
+    copied = {rel: tree.read(rel) for rel in files}
+    if copied != files:
+        raise PatchError(f"{', '.join(rel for rel in files if copied[rel] != files[rel])}: "
+                         "not the catalog of the Music section (music/java)")
+    check_music_sources(copied, strings)
+    for p in sorted((tree.root / RES).glob("values*/strings.xml")):
+        text = p.read_text(encoding="utf-8")
+        for key, texts in strings.items():
+            if (p.parent.name not in texts or text.count(_music_line(key, texts[p.parent.name])) != 1
+                    or text.count(f'<string name="{key}">') != 1):
+                raise PatchError(f"{p.relative_to(tree.root)}: {key} is not the text of music/strings.json")
+    used = set()
+    for p in sorted((tree.root / MUSIC_TREE).rglob("*.java")):
+        used.update(MUSIC_KEY_USE.findall(p.read_text(encoding="utf-8", errors="replace")))
+    if used - set(strings):
+        raise PatchError(f"R.string.{sorted(used - set(strings))[0]}: not in music/strings.json")
+    if set(strings) - used:
+        raise PatchError(f"music/strings.json: {sorted(set(strings) - used)[0]} is used nowhere")
 
 
 def main(argv=None):

@@ -4733,5 +4733,235 @@ class MentionAllTest(unittest.TestCase):
                     self.assertEqual(tree.read(rel).count(patch._mention_all_line(key, folder)), 1, (rel, key))
 
 
+class MusicTest(unittest.TestCase):
+    """The catalog of the Music section (music/): its sources copied into the app, its table of
+    texts, no address but Pluma's and no name of the engine (task 141 of the server repository)."""
+
+    FOLDERS = UiTextsTest.FOLDERS
+    # A name standing for the engine's in these tests: the check knows the real one by its hash.
+    STAND_IN = "zephyr"
+
+    def tree(self, root):
+        for folder in self.FOLDERS:
+            rel = root / patch.RES / folder / "strings.xml"
+            rel.parent.mkdir(parents=True, exist_ok=True)
+            rel.write_text('<resources>\n    <string name="A">a</string>\n</resources>\n', encoding="utf-8")
+        (root / patch.JAVA / "ui").mkdir(parents=True)
+        return patch.Tree(root)
+
+    def catalog(self, root, files=None, strings=None):
+        """A copy of music/ in root with files ({path under java: text}) added and the table
+        replaced by strings; patch reads it while the context lasts."""
+        shutil.copytree(patch.MUSIC, root / "music")
+        for rel, text in (files or {}).items():
+            (root / "music" / "java" / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / "music" / "java" / rel).write_text(text, encoding="utf-8")
+        if strings is not None:
+            (root / "music" / "strings.json").write_text(json.dumps(strings, ensure_ascii=False), encoding="utf-8")
+        return unittest.mock.patch.multiple(patch, MUSIC=root / "music", MUSIC_JAVA=root / "music" / "java",
+                                            MUSIC_STRINGS=root / "music" / "strings.json")
+
+    @staticmethod
+    def java(name, body):
+        return (f"package org.telegram.pluma.music;\n\nimport org.telegram.messenger.R;\n\n"
+                f"final class {name} {{\n{body}\n}}\n")
+
+    def test_catalog(self):
+        files = patch.music_sources()
+        self.assertEqual(set(files), {f"{patch.MUSIC_TREE}/org/telegram/pluma/music/PlumaMusic.java",
+                                      f"{patch.MUSIC_TREE}/org/telegram/pluma/music/PlumaMusicActivity.java"})
+        # Gradle compiles the library module's main source set: the catalog lands in it.
+        self.assertEqual(patch.MUSIC_TREE, "TMessagesProj/src/main/java")
+        strings = patch.music_strings()
+        self.assertEqual(strings["PlumaMusic"]["values"], "Music")
+        self.assertEqual(strings["PlumaMusic"]["values-ru"], "Музыка")
+        self.assertEqual(set(patch.MUSIC_FOLDERS.values()), set(self.FOLDERS))
+        patch.check_music_sources(files, strings)
+        # The table has the shape of a pack of the server's own.json: {key: {language: text}}.
+        table = json.loads(patch.MUSIC_STRINGS.read_text(encoding="utf-8"))
+        self.assertEqual(set(table["PlumaMusic"]), set(patch.MUSIC_FOLDERS))
+        self.assertEqual(patch.MUSIC_HOSTS_ALLOWED, frozenset())
+
+    def test_applies(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            with self.assertRaises(patch.PatchError):
+                patch.verify_music(tree)
+            patch.music(tree)
+            patch.verify_music(tree)
+            for rel, text in patch.music_sources().items():
+                self.assertEqual(tree.read(rel), text)
+            self.assertIn('    <string name="PlumaMusic">Музыка</string>\n</resources>',
+                          tree.read(f"{patch.RES}/values-ru/strings.xml"))
+            self.assertIn('    <string name="PlumaMusic">Music</string>\n</resources>',
+                          tree.read(f"{patch.RES}/values/strings.xml"))
+            # A second run finds the package there and writes nothing.
+            before = {p: p.read_bytes() for p in pathlib.Path(d).rglob("*") if p.is_file()}
+            with self.assertRaisesRegex(patch.PatchError, "upstream has the package"):
+                patch.music(tree)
+            self.assertEqual({p: p.read_bytes() for p in pathlib.Path(d).rglob("*") if p.is_file()}, before)
+            # A file of the package that is not the catalog's, or a changed one, fails.
+            extra = pathlib.Path(d) / patch.MUSIC_TREE / patch.MUSIC_PACKAGE / "Extra.java"
+            extra.write_text("package org.telegram.pluma.music;\n", encoding="utf-8")
+            with self.assertRaisesRegex(patch.PatchError, "differ from the catalog"):
+                patch.verify_music(tree)
+            extra.unlink()
+            rel = f"{patch.MUSIC_TREE}/{patch.MUSIC_PACKAGE}/PlumaMusic.java"
+            tree.write(rel, tree.read(rel) + "\n")
+            with self.assertRaisesRegex(patch.PatchError, "not the catalog"):
+                patch.verify_music(tree)
+
+    def test_upstream_has_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            rel = f"{patch.RES}/values-de/strings.xml"
+            tree.write(rel, tree.read(rel).replace("</resources>", '    <string name="PlumaMusic">x</string>\n</resources>'))
+            with self.assertRaisesRegex(patch.PatchError, "upstream has a string PlumaMusic"):
+                patch.music(tree)
+            (pathlib.Path(d) / patch.RES / "values-fr").mkdir()
+            (pathlib.Path(d) / patch.RES / "values-fr" / "strings.xml").write_text("<resources>\n</resources>\n")
+            with self.assertRaisesRegex(patch.PatchError, "strings.xml in"):
+                patch.music(tree)
+
+    def test_foreign_address(self):
+        # Any host, IP address or URL in a literal of the catalog fails, wherever it goes.
+        for literal in ("https://www.youtube.com/watch?v=x", "//i.ytimg.com/vi/x", "i.ytimg.com", "music.yandex.ru",
+                        "rr1---sn.googlevideo.com", "10.0.0.1", "192.168.0.139:8443", "2001:db8::1", "[::1]",
+                        "localhost", "content://media/external", "https", "wss", "mailto:a@b.c",
+                        "user@example.com", "WWW.YOUTUBE.COM"):
+            with self.subTest(literal=literal), tempfile.TemporaryDirectory() as d:
+                bad = self.java("Source", f'    static final String SOURCE = "{literal}";')
+                with self.catalog(pathlib.Path(d), {f"{patch.MUSIC_PACKAGE}/Source.java": bad}):
+                    with self.assertRaisesRegex(patch.PatchError, "talks to Pluma only"):
+                        patch.check_music_sources(patch.music_sources(), patch.music_strings())
+                    with self.assertRaisesRegex(patch.PatchError, "talks to Pluma only"):
+                        patch.music(self.tree(pathlib.Path(d) / "tree"))
+        # In a text block, behind a unicode escape, and in a text of the table too.
+        for body in ('    static final String S = """\n        api.example.com\n        """;',
+                     '    static final String S = "https\\u003a//x.example.org";'):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as d:
+                with self.catalog(pathlib.Path(d), {f"{patch.MUSIC_PACKAGE}/Source.java": self.java("Source", body)}):
+                    with self.assertRaisesRegex(patch.PatchError, "talks to Pluma only"):
+                        patch.check_music_sources(patch.music_sources(), patch.music_strings())
+        with tempfile.TemporaryDirectory() as d:
+            table = json.loads(patch.MUSIC_STRINGS.read_text(encoding="utf-8"))
+            table["PlumaMusic"]["de"] = "Musik auf youtube.com"
+            with self.catalog(pathlib.Path(d), strings=table):
+                with self.assertRaisesRegex(patch.PatchError, "talks to Pluma only"):
+                    patch.music_strings()
+        # What the code writes and is no address passes: dotted names of the code, files,
+        # formats, a comment's link.
+        for literal in ("org.telegram.messenger", "android.intent.action.VIEW", "tracks.db", "cover.jpg", "%d:%02d",
+                        "pluma_music", "1.2.3", "Ui::Text", "a.b", "R.string.PlumaMusic"):
+            with self.subTest(literal=literal):
+                self.assertEqual(patch.addresses(literal), [])
+        self.assertEqual(patch.java_literals('// https://example.com\n/* http://example.org */\nx("a");'), ["a"])
+        # The allow list lets Pluma's own hosts through, and nothing else.
+        with unittest.mock.patch.object(patch, "MUSIC_HOSTS_ALLOWED", frozenset({"pluma.chat"})):
+            self.assertEqual(patch.addresses("https://pluma.chat/dl"), [])
+            self.assertEqual(patch.addresses("pluma.chat"), [])
+            self.assertEqual(patch.addresses("https://web.pluma.chat"), ["https://web.pluma.chat"])
+
+    def test_user_texts(self):
+        # A text the user sees is a key of the table.
+        for body in ('    void f(android.widget.TextView v) { v.setText("Play"); }',
+                     '    void f(android.widget.TextView v) { v.setText(x(), "Play" + 1); }',
+                     '    void f(org.telegram.ui.ActionBar.ActionBar a) { a.setTitle("Музыка"); }',
+                     '    String f() { return org.telegram.messenger.LocaleController.getString("PlumaMusic"); }'):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as d:
+                with self.catalog(pathlib.Path(d), {f"{patch.MUSIC_PACKAGE}/Text.java": self.java("Text", body)}):
+                    with self.assertRaisesRegex(patch.PatchError, "not a key of music/strings.json"):
+                        patch.check_music_sources(patch.music_sources(), patch.music_strings())
+        for body in ('    void f(android.widget.TextView v) { v.setText(org.telegram.messenger.LocaleController'
+                     '.getString(R.string.PlumaMusic)); }',
+                     '    String f(android.content.SharedPreferences p) { return p.getString("pluma_music", ""); }',
+                     '    void f(android.widget.TextView v) { v.setText(" · "); }',
+                     '    // v.setText("Play");\n    void f() { }'):
+            with self.subTest(body=body):
+                self.assertEqual(patch.java_user_texts(self.java("Text", body)), [])
+        # A key of the section the table lacks fails; so does a key of the table nothing uses.
+        with tempfile.TemporaryDirectory() as d:
+            missing = self.java("Keys", "    static final int KEY = R.string.PlumaMusicPlay;")
+            with self.catalog(pathlib.Path(d), {f"{patch.MUSIC_PACKAGE}/Keys.java": missing}):
+                with self.assertRaisesRegex(patch.PatchError, "PlumaMusicPlay is not in music/strings.json"):
+                    patch.check_music_sources(patch.music_sources(), patch.music_strings())
+        with tempfile.TemporaryDirectory() as d:
+            table = json.loads(patch.MUSIC_STRINGS.read_text(encoding="utf-8"))
+            table["PlumaMusicUnused"] = dict(table["PlumaMusic"])
+            with self.catalog(pathlib.Path(d), strings=table):
+                tree = self.tree(pathlib.Path(d) / "tree")
+                patch.music(tree)
+                with self.assertRaisesRegex(patch.PatchError, "PlumaMusicUnused is used nowhere"):
+                    patch.verify_music(tree)
+
+    def test_table(self):
+        table = json.loads(patch.MUSIC_STRINGS.read_text(encoding="utf-8"))
+        broken = (
+            ("a language missing", lambda t: t["PlumaMusic"].pop("uk"), "PlumaMusic has"),
+            ("a language the app does not bundle", lambda t: t["PlumaMusic"].update(fr="Musique"), "PlumaMusic has"),
+            ("a key outside the section", lambda t: t.update(Music=dict(t["PlumaMusic"])), "not a key of the section"),
+            ("a format of its own", lambda t: t["PlumaMusic"].update(ru="Музыка %d"), "not the English one"),
+            ("an empty text", lambda t: t["PlumaMusic"].update(ko=" "), "no text"),
+            ("Telegram", lambda t: t["PlumaMusic"].update(it="Musica di Telegram"), "names Telegram"),
+            ("a backslash", lambda t: t["PlumaMusic"].update(nl="Muziek\\n"), "backslash"),
+        )
+        for what, damage, error in broken:
+            with self.subTest(what=what), tempfile.TemporaryDirectory() as d:
+                damaged = json.loads(json.dumps(table))
+                damage(damaged)
+                with self.catalog(pathlib.Path(d), strings=damaged):
+                    with self.assertRaisesRegex(patch.PatchError, error):
+                        patch.music_strings()
+        # An apostrophe of the pack becomes resource text.
+        with tempfile.TemporaryDirectory() as d:
+            damaged = json.loads(json.dumps(table))
+            damaged["PlumaMusic"]["it"] = "Musica dell'utente"
+            with self.catalog(pathlib.Path(d), strings=damaged):
+                self.assertEqual(patch.music_strings()["PlumaMusic"]["values-it"], "Musica dell\\'utente")
+
+    def test_sources(self):
+        for rel, text, error in (
+                (f"{patch.MUSIC_PACKAGE}/Wrong.java", "package org.telegram.ui;\n", "not in the package"),
+                (f"{patch.MUSIC_PACKAGE}/notes.txt", "x\n", "Java sources"),
+                ("org/telegram/ui/Other.java", "package org.telegram.ui;\n", "Java sources")):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as d:
+                with self.catalog(pathlib.Path(d), {rel: text}):
+                    with self.assertRaisesRegex(patch.PatchError, error):
+                        patch.music_sources()
+
+    def test_engine_name(self):
+        stand_in = hashlib.sha256(self.STAND_IN.encode()).hexdigest()
+        with unittest.mock.patch.object(patch, "ENGINE_NAME_SHA256", stand_in):
+            for text in ("Zephyr", "zephyr", "ZEPHYR", "ZephyrClient", "zephyr_url", "the zephyr-engine", "musicZephyr2"):
+                with self.subTest(text=text):
+                    self.assertTrue(patch.engine_name_found(text))
+            for text in ("Zephyrs", "zephyrine", "Music", ""):
+                with self.subTest(text=text):
+                    self.assertFalse(patch.engine_name_found(text))
+            with tempfile.TemporaryDirectory() as d:
+                named = self.java("ZephyrSource", "    static final int X = 1;")
+                with self.catalog(pathlib.Path(d), {f"{patch.MUSIC_PACKAGE}/ZephyrSource.java": named}):
+                    with self.assertRaisesRegex(patch.PatchError, "names the engine"):
+                        patch.check_music_sources(patch.music_sources(), patch.music_strings())
+
+    def test_repository_never_names_the_engine(self):
+        # Every file of the repository, by name and by text, the checkout of upstream aside.
+        skipped = {".git", "upstream", "out", "__pycache__"}
+        checked = 0
+        for p in sorted(ROOT.rglob("*")):
+            parts = p.relative_to(ROOT).parts
+            if parts[0] in skipped or "__pycache__" in parts or p.is_symlink() or not p.is_file():
+                continue
+            with self.subTest(file=p.relative_to(ROOT).as_posix()):
+                self.assertFalse(patch.engine_name_found(p.relative_to(ROOT).as_posix()))
+                try:
+                    text = p.read_bytes().decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+                self.assertFalse(patch.engine_name_found(text))
+                checked += 1
+        self.assertGreater(checked, 20)
+
+
 if __name__ == "__main__":
     unittest.main()
