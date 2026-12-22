@@ -48,7 +48,7 @@ fails the build like any file of the app.
   - `TL_plumaMusic.java`: a class for every constructor and method of
     `pluma_own.tl`.
   - `PlumaMusicSchema.java`: the version of the schema this build declares
-    (`CAPABILITY`, 0 until task 156), and what follows from it.
+    (`CAPABILITY`; 0 declares nothing), and what follows from it.
 - `pluma_own.tl`: the section's schema, a copy of the server's
   `tools/tllayergen/schema/pluma_own.tl`. A change there is copied here, with
   the classes; the ids of released constructors never change.

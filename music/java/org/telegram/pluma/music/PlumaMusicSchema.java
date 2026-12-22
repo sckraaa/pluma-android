@@ -7,10 +7,9 @@ import org.telegram.tgnet.TLRPC;
 public final class PlumaMusicSchema {
     // The version of the capability "music" (music/pluma_own.tl) the build declares to the server, as
     // pluma_music in the params of initConnection (ci/patch.py writes it into tgnet from here). The
-    // server sends the section's constructors only to those who declare it, so it stays 0, which
-    // declares nothing, until the app shows a track, an album and a playlist in a message; task 156
-    // of the server repository makes it 1.
-    public static final int CAPABILITY = 0;
+    // server sends the section's constructors only to those who declare it; 0 declares nothing and
+    // hides the section. The section itself also needs pluma_music of the server's app config.
+    public static final int CAPABILITY = 1;
 
     private PlumaMusicSchema() {
     }

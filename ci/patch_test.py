@@ -5473,24 +5473,24 @@ public class Vector<T extends TLObject> extends TLObject {
         return patch.Tree(root)
 
     def test_capability_is_gated(self):
-        # Until the app shows the section's media (task 156 raises it) the build declares nothing.
+        # The build declares the section; 0 is a build that declares nothing.
         source = patch.music_sources()[patch.MUSIC_SCHEMA_JAVA]
-        self.assertEqual(patch.music_capability(source), 0)
+        self.assertEqual(patch.music_capability(source), 1)
         for version in (0, 1):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as d:
                 tree = self.upstream(pathlib.Path(d))
-                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 0;", f"CAPABILITY = {version};"))
+                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 1;", f"CAPABILITY = {version};"))
                 patch.music_schema(tree)
                 patch.verify_music_schema(tree)
                 cpp = tree.read(patch.CONNECTIONS_CPP)
                 self.assertIn(f"    constexpr int32_t plumaMusicCapability = {version};\n    if (plumaMusicCapability > 0) {{\n", cpp)
                 self.assertEqual(cpp.count('objectValue->key = "pluma_music";'), 1)
                 # tgnet and the catalog say the same version.
-                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 0;", f"CAPABILITY = {1 - version};"))
+                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 1;", f"CAPABILITY = {1 - version};"))
                 with self.assertRaisesRegex(patch.PatchError, "does not say pluma_music once"):
                     patch.verify_music_schema(tree)
         with self.assertRaisesRegex(patch.PatchError, "CAPABILITY 2, music/pluma_own.tl has"):
-            patch.music_capability(source.replace("CAPABILITY = 0;", "CAPABILITY = 2;"))
+            patch.music_capability(source.replace("CAPABILITY = 1;", "CAPABILITY = 2;"))
         with self.assertRaisesRegex(patch.PatchError, "0 definitions"):
             patch.music_capability("")
 
