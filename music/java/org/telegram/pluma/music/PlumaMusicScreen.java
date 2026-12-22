@@ -15,6 +15,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BackDrawable;
@@ -35,14 +36,16 @@ import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import java.util.ArrayList;
 
 // A screen of the section: a list on the theme's plain background under a glass header, with the
-// app's own strip of the player at the top (FragmentContextView), as the screens of calls and chats
-// have it (upstream's CallLogActivity is the model). The first screen draws its own header.
+// bar of the player at the bottom (PlumaMusicMiniPlayer), over the tabs where there are any. The
+// app's own strip at the top (FragmentContextView, as upstream's CallLogActivity has it) is there for
+// calls and voice messages. The first screen draws its own header.
 abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrary.Listener {
     protected SizeNotifierFrameLayout contentView;
     protected UniversalRecyclerView listView;
     protected PlumaMusicActions actions;
     private View headerFade;
     private DialogsActivityTopPanelLayout topPanel;
+    private PlumaMusicMiniPlayer miniPlayer;
     private int bottomInset;
 
     // The height the app's tabs take over the list, 0 on a screen without them.
@@ -182,7 +185,7 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
         Bulletin.addDelegate(this, new Bulletin.Delegate() {
             @Override
             public int getBottomOffset(int tag) {
-                return bottomInset + tabsHeight();
+                return bottomInset + tabsHeight() + (miniPlayer == null ? 0 : miniPlayer.takenHeight());
             }
         });
         return fragmentView;
@@ -214,10 +217,20 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
             public void setVisibility(int visibility) {
                 topPanel.setViewVisible(holder, visibility == VISIBLE);
             }
+
+            @Override
+            protected boolean isShownElsewhere(MessageObject playing) {
+                return PlumaMusicMiniPlayer.isFor(playing);
+            }
         };
         holder.addView(player);
         topPanel.setCallFragmentContextView(player);
         contentView.addView(topPanel, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, -5, -14, -5, 0));
+
+        miniPlayer = new PlumaMusicMiniPlayer(context, resourceProvider, getBaseSimpleGlass().factory, this::updatePadding);
+        final int side = PlumaMusicUi.MARGIN - PlumaMusicMiniPlayer.SHADOW;
+        contentView.addView(miniPlayer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, side, 0, side, 0));
+        updatePadding();
     }
 
     // The head of a page has its name under the picture; the header shows it once that has left.
@@ -267,19 +280,22 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
     }
 
     protected void updatePadding() {
-        if (listView == null || topPanel == null) {
+        if (listView == null || topPanel == null || miniPlayer == null) {
             return;
         }
         final int header = ActionBar.getCurrentActionBarHeight() + (int) topPanel.getAnimatedHeightWithPadding(dp(7));
         // The strip of the player pushes the list down: one that stands at its beginning stays there.
         final int before = listView.getPaddingTop();
         final boolean atStart = !listView.canScrollVertically(-1);
-        BaseFragmentSimpleGlass.setListViewParams(listView, mSystemInsets.top, mSystemInsets.bottom, header, tabsHeight() + dp(8));
+        BaseFragmentSimpleGlass.setListViewParams(listView, mSystemInsets.top, mSystemInsets.bottom, header, tabsHeight() + miniPlayer.takenHeight() + dp(8));
         if (atStart && listView.getPaddingTop() != before) {
             listView.layoutManager.scrollToPositionWithOffset(0, 0);
         }
         headerFade.getLayoutParams().height = mSystemInsets.top + header + dp(6);
         ((ViewGroup.MarginLayoutParams) topPanel.getLayoutParams()).topMargin = BaseFragmentSimpleGlass.getPillGlassTop(mSystemInsets.top) - dp(21);
+        // The tabs have their own space above them; a screen without tabs leaves one here.
+        ((ViewGroup.MarginLayoutParams) miniPlayer.getLayoutParams()).bottomMargin =
+                mSystemInsets.bottom + (tabsHeight() > 0 ? tabsHeight() : dp(8)) - dp(PlumaMusicMiniPlayer.SHADOW);
     }
 
     @Override
@@ -305,6 +321,9 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
     @Override
     public void onThemeColorsChanged() {
         super.onThemeColorsChanged();
+        if (miniPlayer != null) {
+            miniPlayer.updateColors();
+        }
         // The rows take their colours when they are bound.
         if (listView != null) {
             listView.adapter.notifyDataSetChanged();
