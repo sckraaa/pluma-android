@@ -294,6 +294,32 @@ def placeholder_google_services(packages):
     }
 
 
+# A request that has waited half a minute for the network is sent to another datacenter
+# (RequestFlagTryDifferentDc). Pluma has one: upstream then takes an element of an empty list and
+# the app crashes. It stays on the one there is.
+NO_OTHER_DATACENTER = (
+    "                    allDc.push_back(datacenter.first);\n"
+    "                }\n"
+    "                uint8_t index;\n",
+    "                    allDc.push_back(datacenter.first);\n"
+    "                }\n"
+    "                if (allDc.empty()) { // pluma: there is one datacenter\n"
+    "                    allDc.push_back(datacenterId);\n"
+    "                }\n"
+    "                uint8_t index;\n",
+)
+
+
+def no_other_datacenter(tree):
+    tree.replace("TMessagesProj/jni/tgnet/ConnectionsManager.cpp", *NO_OTHER_DATACENTER)
+
+
+def verify_no_other_datacenter(tree):
+    cm = tree.read("TMessagesProj/jni/tgnet/ConnectionsManager.cpp")
+    if cm.count(NO_OTHER_DATACENTER[1]) != 1 or cm.count("% allDc.size()") != 1:
+        raise PatchError("ConnectionsManager.cpp: a request without a network looks for another datacenter")
+
+
 def patch(tree, c):
     # The upstream is the one upstream.env describes: the schema layer the server
     # speaks (ADR 0008), the version and the toolchain the CI installs.
@@ -319,6 +345,7 @@ def patch(tree, c):
                       must_contain=('addAddressAndPort("149.154.175.50", 443, 0, "")', "testBackend"))
     tree.replace("TMessagesProj/jni/tgnet/ConnectionsManager.cpp",
                  "            currentDatacenterId = 2;\n", "            currentDatacenterId = 1;\n")
+    no_other_datacenter(tree)
 
     # tgnet: the server key replaces Telegram's production and test keys.
     indent = " " * 16
@@ -7571,6 +7598,7 @@ def verify_theme(tree):
 
 def verify(tree, c):
     """Checks the result independently of how the edits were made."""
+    verify_no_other_datacenter(tree)
     tgnet = tree.root / "TMessagesProj/jni/tgnet"
     for p in sorted(tgnet.glob("*.cpp")):
         text = p.read_text(encoding="utf-8", errors="replace")

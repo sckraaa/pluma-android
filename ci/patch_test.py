@@ -77,6 +77,27 @@ def fingerprint(pem):
     return patch.key_fingerprint(*patch.parse_pkcs1_public_key(pem))
 
 
+class NoOtherDatacenterTest(unittest.TestCase):
+    """Half a minute without a network: a request looks for another datacenter, and there is none."""
+
+    def test_applies(self):
+        with tempfile.TemporaryDirectory() as d:
+            rel = "TMessagesProj/jni/tgnet/ConnectionsManager.cpp"
+            (pathlib.Path(d) / rel).parent.mkdir(parents=True)
+            tree = patch.Tree(pathlib.Path(d))
+            tree.write(rel, patch.NO_OTHER_DATACENTER[0] + "                datacenterId = allDc[index % allDc.size()];\n")
+            with self.assertRaises(patch.PatchError):
+                patch.verify_no_other_datacenter(tree)
+            patch.no_other_datacenter(tree)
+            patch.verify_no_other_datacenter(tree)
+            text = tree.read(rel)
+            self.assertLess(text.index("if (allDc.empty())"), text.index("% allDc.size()"))
+            # Upstream takes a second place to choose from: this one is looked at again.
+            tree.write(rel, text + "allDc[0 % allDc.size()]")
+            with self.assertRaises(patch.PatchError):
+                patch.verify_no_other_datacenter(tree)
+
+
 class KeyTest(unittest.TestCase):
     def test_telegram_fingerprints(self):
         self.assertEqual(fingerprint(TELEGRAM_PROD), 0xD09D1D85DE64FD85)
