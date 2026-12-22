@@ -52,8 +52,9 @@ public final class PlumaMusicSchemaTest {
                 if (stream.remaining() != 0) {
                     throw new AssertionError(line + ": " + stream.remaining() + " bytes left");
                 }
-                if (object instanceof TLRPC.MessageMedia && !PlumaMusicSchema.isUnsupported((TLRPC.MessageMedia) object)) {
-                    throw new AssertionError(line + ": not drawn as unsupported");
+                // Only a build that does not declare the capability draws the section's media as unsupported.
+                if (object instanceof TLRPC.MessageMedia && PlumaMusicSchema.isUnsupported((TLRPC.MessageMedia) object) != (PlumaMusicSchema.CAPABILITY == 0)) {
+                    throw new AssertionError(line + ": drawn as " + (PlumaMusicSchema.CAPABILITY == 0 ? "supported" : "unsupported"));
                 }
                 standIn(line, object);
             }

@@ -19,7 +19,8 @@ import java.util.List;
 // "Data and Storage" lead here.
 public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements PlumaMusicDownloads.Listener {
     private static final int REMOVE_ALL = 1, LIMIT = 2;
-    private static final long GIGABYTE = 1024L * 1024 * 1024;
+    // A gigabyte of upstream's sizes (AndroidUtilities.formatFileSize), so that the limits read as whole numbers.
+    private static final long GIGABYTE = 1024L * 1024 * 1000;
     private static final long[] LIMITS = {0, GIGABYTE, 5 * GIGABYTE, 10 * GIGABYTE, 50 * GIGABYTE};
 
     private PlumaMusicCells.StateView state;
