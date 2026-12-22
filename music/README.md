@@ -20,11 +20,16 @@ fails the build like any file of the app.
 - `pluma_own.tl`: the section's schema, a copy of the server's
   `tools/tllayergen/schema/pluma_own.tl`. A change there is copied here, with
   the classes; the ids of released constructors never change.
-- `strings.json`: the section's texts, `{key: {language: text}}`, the shape of
-  a pack of the server's `pkg/langpack/own.json` (which has them in every
-  language of the server's packs). Here every key has every language the app
-  bundles (`MUSIC_FOLDERS`) and no other; the patch adds them to the
-  `strings.xml` of each.
+- `strings.json`: the section's texts, one table for the five clients: each
+  string has the key of every client and its text in each language some client
+  bundles. The file is the same in pluma-android, pluma-desktop, pluma-ios,
+  pluma-macos and pluma-web, and so are `ci/music.py`, which checks it, and
+  `ci/music_test.py`: a new string goes into all five, also when one client
+  alone shows it (`PLUMA_CLIENT_REPOS=<checkouts> python3 ci/music_test.py`
+  compares them). The app takes its keys (`PlumaMusic…`) in the languages it
+  bundles (`MUSIC_FOLDERS`), and the patch adds them to the `strings.xml` of
+  each; the server's `pkg/langpack/own.json` has them in every language of its
+  packs.
 
 What the patch checks (`ci/patch.py`, tests in `MusicTest` of
 `ci/patch_test.py`):
@@ -39,11 +44,12 @@ What the patch checks (`ci/patch.py`, tests in `MusicTest` of
 - **Texts are keys.** A literal with a letter given to a method that shows text
   (`setText`, `setTitle`, `makeText` and the others of `MUSIC_TEXT_SINKS`), or a
   key of the language pack by its name (`LocaleController.getString("…")`),
-  fails. So does `R.string.PlumaMusic…` that the table lacks, and a key of the
-  table nothing uses.
-- **Every language.** Each key has a text in every bundled language, with the
-  format of the English (`%1$s` and the like), as resource text, naming no
-  address and not Telegram; upstream has none of the keys.
+  fails. So does `R.string.PlumaMusic…` that the table lacks. A key the app does
+  not use passes: the string may be another client's.
+- **Every language.** Each string has a key of each of the five clients and a
+  text in every language the app bundles, on one line, without a parameter (the
+  table has no form for them yet), as resource text, naming no address and not
+  Telegram; upstream has none of the keys.
 - **The schema** (`music_schema()`, `MusicSchemaTest`). Every line of
   `pluma_own.tl` has the CRC32 of its text as its id and a class with that id;
   the classes read and write the bytes a test makes from the file

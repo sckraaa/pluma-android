@@ -4758,8 +4758,11 @@ class MusicTest(unittest.TestCase):
             (root / "music" / "java" / rel).write_text(text, encoding="utf-8")
         if strings is not None:
             (root / "music" / "strings.json").write_text(json.dumps(strings, ensure_ascii=False), encoding="utf-8")
-        return unittest.mock.patch.multiple(patch, MUSIC=root / "music", MUSIC_JAVA=root / "music" / "java",
-                                            MUSIC_STRINGS=root / "music" / "strings.json")
+        return unittest.mock.patch.multiple(patch, MUSIC=root / "music", MUSIC_JAVA=root / "music" / "java")
+
+    @staticmethod
+    def table():
+        return json.loads((patch.MUSIC / "strings.json").read_text(encoding="utf-8"))
 
     @staticmethod
     def java(name, body):
@@ -4777,9 +4780,6 @@ class MusicTest(unittest.TestCase):
         self.assertEqual(strings["PlumaMusic"]["values-ru"], "Музыка")
         self.assertEqual(set(patch.MUSIC_FOLDERS.values()), set(self.FOLDERS))
         patch.check_music_sources(files, strings)
-        # The table has the shape of a pack of the server's own.json: {key: {language: text}}.
-        table = json.loads(patch.MUSIC_STRINGS.read_text(encoding="utf-8"))
-        self.assertEqual(set(table["PlumaMusic"]), set(patch.MUSIC_FOLDERS))
         self.assertEqual(patch.MUSIC_HOSTS_ALLOWED, frozenset())
 
     def test_applies(self):
@@ -4844,10 +4844,10 @@ class MusicTest(unittest.TestCase):
                     with self.assertRaisesRegex(patch.PatchError, "talks to Pluma only"):
                         patch.check_music_sources(patch.music_sources(), patch.music_strings())
         with tempfile.TemporaryDirectory() as d:
-            table = json.loads(patch.MUSIC_STRINGS.read_text(encoding="utf-8"))
-            table["PlumaMusic"]["de"] = "Musik auf youtube.com"
+            table = self.table()
+            table["strings"][0]["text"]["de"] = "Musik auf youtube.com"
             with self.catalog(pathlib.Path(d), strings=table):
-                with self.assertRaisesRegex(patch.PatchError, "talks to Pluma only"):
+                with self.assertRaisesRegex(patch.PatchError, "'youtube.com' is not an address of Pluma"):
                     patch.music_strings()
         # What the code writes and is no address passes: dotted names of the code, files,
         # formats, a comment's link.
@@ -4879,43 +4879,52 @@ class MusicTest(unittest.TestCase):
                      '    // v.setText("Play");\n    void f() { }'):
             with self.subTest(body=body):
                 self.assertEqual(patch.java_user_texts(self.java("Text", body)), [])
-        # A key of the section the table lacks fails; so does a key of the table nothing uses.
+        # A key of the section the table lacks fails; a key of the table the app does not use is
+        # another client's string.
         with tempfile.TemporaryDirectory() as d:
             missing = self.java("Keys", "    static final int KEY = R.string.PlumaMusicPlay;")
             with self.catalog(pathlib.Path(d), {f"{patch.MUSIC_PACKAGE}/Keys.java": missing}):
                 with self.assertRaisesRegex(patch.PatchError, "PlumaMusicPlay is not in music/strings.json"):
                     patch.check_music_sources(patch.music_sources(), patch.music_strings())
         with tempfile.TemporaryDirectory() as d:
-            table = json.loads(patch.MUSIC_STRINGS.read_text(encoding="utf-8"))
-            table["PlumaMusicUnused"] = dict(table["PlumaMusic"])
+            table = self.table()
+            table["strings"].append({"keys": {"android": "PlumaMusicMenu", "ios": "Pluma.Music.Menu",
+                                              "macos": "Pluma.Music.Menu", "tdesktop": "lng_pluma_music_menu",
+                                              "webk": "Pluma.Music.Menu"}, "text": table["strings"][0]["text"]})
             with self.catalog(pathlib.Path(d), strings=table):
                 tree = self.tree(pathlib.Path(d) / "tree")
                 patch.music(tree)
-                with self.assertRaisesRegex(patch.PatchError, "PlumaMusicUnused is used nowhere"):
-                    patch.verify_music(tree)
+                patch.verify_music(tree)
+                self.assertIn('    <string name="PlumaMusicMenu">Музыка</string>\n', tree.read(f"{patch.RES}/values-ru/strings.xml"))
 
     def test_table(self):
-        table = json.loads(patch.MUSIC_STRINGS.read_text(encoding="utf-8"))
+        table = self.table()
         broken = (
-            ("a language missing", lambda t: t["PlumaMusic"].pop("uk"), "PlumaMusic has"),
-            ("a language the app does not bundle", lambda t: t["PlumaMusic"].update(fr="Musique"), "PlumaMusic has"),
-            ("a key outside the section", lambda t: t.update(Music=dict(t["PlumaMusic"])), "not a key of the section"),
-            ("a format of its own", lambda t: t["PlumaMusic"].update(ru="Музыка %d"), "not the English one"),
-            ("an empty text", lambda t: t["PlumaMusic"].update(ko=" "), "no text"),
-            ("Telegram", lambda t: t["PlumaMusic"].update(it="Musica di Telegram"), "names Telegram"),
-            ("a backslash", lambda t: t["PlumaMusic"].update(nl="Muziek\\n"), "backslash"),
+            ("a language missing", lambda s: s["text"].pop("uk"), "no text in uk"),
+            ("a key outside the section", lambda s: s["keys"].update(android="Music"), "not of the form"),
+            ("a client without a key", lambda s: s["keys"].pop("webk"), "expected one of each"),
+            ("a parameter", lambda s: s["text"].update(ru="Музыка %d"), "parameter"),
+            ("an empty text", lambda s: s["text"].update(ko=" "), "empty text"),
+            ("Telegram", lambda s: s["text"].update(it="Musica di Telegram"), "names Telegram"),
+            ("a backslash", lambda s: s["text"].update(nl="Muziek\\n"), "backslash"),
         )
         for what, damage, error in broken:
             with self.subTest(what=what), tempfile.TemporaryDirectory() as d:
                 damaged = json.loads(json.dumps(table))
-                damage(damaged)
+                damage(damaged["strings"][0])
                 with self.catalog(pathlib.Path(d), strings=damaged):
                     with self.assertRaisesRegex(patch.PatchError, error):
                         patch.music_strings()
+        # A language only another client bundles is no string of this app.
+        with tempfile.TemporaryDirectory() as d:
+            wider = json.loads(json.dumps(table))
+            wider["strings"][0]["text"]["fr"] = "Musique"
+            with self.catalog(pathlib.Path(d), strings=wider):
+                self.assertEqual(set(patch.music_strings()["PlumaMusic"]), set(self.FOLDERS))
         # An apostrophe of the pack becomes resource text.
         with tempfile.TemporaryDirectory() as d:
             damaged = json.loads(json.dumps(table))
-            damaged["PlumaMusic"]["it"] = "Musica dell'utente"
+            damaged["strings"][0]["text"]["it"] = "Musica dell'utente"
             with self.catalog(pathlib.Path(d), strings=damaged):
                 self.assertEqual(patch.music_strings()["PlumaMusic"]["values-it"], "Musica dell\\'utente")
 

@@ -38,6 +38,9 @@ import pathlib
 import re
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import music as music_catalog  # noqa: E402
+
 ABIS = ("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
 
 # The rendered brand assets (brand/render.py).
@@ -14527,14 +14530,15 @@ def verify_speech_language(tree):
 # - music/java goes to TMessagesProj/src/main/java as it is: the package
 #   org.telegram.pluma.music, which upstream does not have; no file of upstream is
 #   replaced, and the package holds the catalog's files alone.
-# - music/strings.json is the section's table of texts, {key: {language: text}}:
-#   the shape of a pack of the server's pkg/langpack/own.json, which has them in
-#   every language of the server's packs; here, every language the app bundles
-#   and no other. The texts are the pack's (an apostrophe as it is), turned into
-#   resource text here.
+# - music/strings.json is the section's table of texts, one for the five clients,
+#   with the key of each (ci/music.py, the same file in the five repositories,
+#   checks it); the app takes the languages it bundles, and the server's language
+#   pack has them all (pkg/langpack/own.json). The texts are the pack's (an
+#   apostrophe as it is), turned into resource text here.
 # - The texts the user sees are keys of the table: a literal given to a method
 #   that shows text fails the check, and so does a key of the section the table
-#   lacks, or a key of the table nothing uses.
+#   lacks. A key the app does not use is no error: the string may be another
+#   client's.
 # - The section talks to Pluma only (ADR 0077, section 12): no string literal of
 #   the catalog and no text of the table may name a host, an IP address or a URL,
 #   except what MUSIC_HOSTS_ALLOWED allows; the addresses of Pluma come from the
@@ -14542,10 +14546,8 @@ def verify_speech_language(tree):
 # - The name of the engine behind the section never shows (ENGINE_NAME_SHA256).
 MUSIC = pathlib.Path(__file__).resolve().parent.parent / "music"
 MUSIC_JAVA = MUSIC / "java"
-MUSIC_STRINGS = MUSIC / "strings.json"
 MUSIC_PACKAGE = "org/telegram/pluma/music"
 MUSIC_TREE = f"{MAIN}/java"
-MUSIC_KEY = re.compile(r"PlumaMusic[A-Za-z0-9_]*")
 MUSIC_KEY_USE = re.compile(r"\bR\.string\.(PlumaMusic[A-Za-z0-9_]*)\b")
 # The language of the table and the folder of strings.xml the app bundles it in.
 MUSIC_FOLDERS = {"en": "values", "ar": "values-ar", "de": "values-de", "es": "values-es", "it": "values-it",
@@ -14707,35 +14709,17 @@ def music_sources():
 
 
 def music_strings():
-    """{key: {folder: resource text}} of music/strings.json, checked: every key
-    of the section in every language the app bundles, with the format of the
-    English, naming no address and not the engine."""
+    """{key: {folder: resource text}} of music/strings.json, checked
+    (ci/music.py): the app's keys, each in every language it bundles."""
     try:
-        table = json.loads(MUSIC_STRINGS.read_text(encoding="utf-8"))
-    except ValueError as e:
-        raise PatchError(f"music/strings.json: {e}")
-    if not isinstance(table, dict) or not table:
-        raise PatchError("music/strings.json: not a table of keys")
+        entries = music_catalog.strings("android", tuple(MUSIC_FOLDERS), MUSIC)
+    except music_catalog.CatalogError as e:
+        raise PatchError(str(e)) from None
     out = {}
-    for key, texts in table.items():
-        if not MUSIC_KEY.fullmatch(key):
-            raise PatchError(f"music/strings.json: {key} is not a key of the section (PlumaMusic...)")
-        if not isinstance(texts, dict) or set(texts) != set(MUSIC_FOLDERS):
-            have = ", ".join(sorted(texts)) if isinstance(texts, dict) else "none"
-            raise PatchError(f"music/strings.json: {key} has {have}; the app bundles {', '.join(sorted(MUSIC_FOLDERS))}")
+    for key, texts in entries:
         out[key] = {}
         for language, text in texts.items():
             where = f"music/strings.json: {key} in {language}"
-            if not isinstance(text, str) or not text.strip():
-                raise PatchError(f"{where}: no text")
-            if format_specs(text) != format_specs(texts["en"]):
-                raise PatchError(f"{where}: the format {text!r} is not the English one")
-            if addresses(text):
-                raise PatchError(f"{where}: names {addresses(text)[0]!r}; the section talks to Pluma only")
-            if engine_name_found(text):
-                raise PatchError(f"{where}: names the engine")
-            if re.search(r"(?i)telegram|телеграм", text):
-                raise PatchError(f"{where}: names Telegram")
             try:
                 resource = resource_text(text)
             except PatchError as e:
@@ -14818,8 +14802,6 @@ def verify_music(tree):
         used.update(MUSIC_KEY_USE.findall(p.read_text(encoding="utf-8", errors="replace")))
     if used - set(strings):
         raise PatchError(f"R.string.{sorted(used - set(strings))[0]}: not in music/strings.json")
-    if set(strings) - used:
-        raise PatchError(f"music/strings.json: {sorted(set(strings) - used)[0]} is used nowhere")
 
 
 # --- The Music section's schema ---------------------------------------------------
