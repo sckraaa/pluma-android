@@ -1,5 +1,6 @@
 package org.telegram.pluma.music;
 
+import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.tgnet.TLRPC;
 
@@ -21,12 +22,22 @@ public final class PlumaMusic {
         return new PlumaMusicActivity();
     }
 
-    // An update of the section, on the UI thread. What others listen to (updatePlumaUserListening)
-    // is shown by a later task (154); a better file of a track (updatePlumaMusicTrack) comes with
-    // the copies kept on the server, which this version of the server does not make.
+    // The user signs out of the account: the music they kept on the device goes with them.
+    public static void onLogout(int account, long user) {
+        if (PlumaMusicPlayer.current() != null && MediaController.getInstance().getPlayingMessageObject().currentAccount == account) {
+            MediaController.getInstance().cleanupPlayer(true, true);
+        }
+        PlumaMusicDownloads.signedOut(account, user);
+        PlumaMusicFile.forget(account);
+    }
+
+    // An update of the section, on the UI thread. A better file of a track (updatePlumaMusicTrack)
+    // comes with the copies kept on the server, which this version of the server does not make.
     public static void onUpdate(int account, TLRPC.Update update) {
         if (update instanceof TL_plumaMusic.TL_updatePlumaMusicLibrary) {
             PlumaMusicLibrary.getInstance(account).onUpdate();
+        } else if (update instanceof TL_plumaMusic.TL_updatePlumaUserListening) {
+            PlumaMusicListening.onUpdate(account, ((TL_plumaMusic.TL_updatePlumaUserListening) update).listening);
         }
     }
 }

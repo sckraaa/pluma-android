@@ -66,6 +66,35 @@ public final class PlumaMusicRules {
         return (float) (startSeconds / duration);
     }
 
+    // Whether a track can be sent to start at this second: the server drops one that is not within it.
+    public static boolean isTimecode(int second, int duration) {
+        return second > 0 && (duration <= 0 || second < duration);
+    }
+
+    // The second at a place of the line of a timecode, 0..1: its end is the last second a track can start at.
+    public static int secondAt(float place, int duration) {
+        return Math.round(Math.max(0, Math.min(1, place)) * Math.max(0, duration - 1));
+    }
+
+    public static float placeOf(int second, int duration) {
+        return duration <= 1 ? 0 : Math.max(0, Math.min(1, second / (float) (duration - 1)));
+    }
+
+    // The line of the lyrics that is sung at this moment: the last one that has begun, -1 before the
+    // first. Lines without a time belong to the one before them.
+    public static int lineAt(int[] times, long now) {
+        int line = -1;
+        for (int i = 0; i < times.length; i++) {
+            if (times[i] >= 0) {
+                if (times[i] > now) {
+                    break;
+                }
+                line = i;
+            }
+        }
+        return line;
+    }
+
     // A track is reported as playing when it starts, when it goes on after a pause or a seek, and
     // then every minute; the server keeps what it heard for no longer than 90 seconds.
     public static final long REPORT_EVERY_MS = 60 * 1000;

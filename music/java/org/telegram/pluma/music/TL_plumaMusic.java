@@ -1153,10 +1153,13 @@ public final class TL_plumaMusic {
     }
 
     // A track, an album or a playlist in a message: the catalog's snapshot of the moment it was sent.
-    public static abstract class MessageMediaPlumaMusic extends TLRPC.MessageMedia {
+    // The app shows each as what it is closest to, so each is also one of the app's own kinds, by the
+    // fields it does not send: a track is a music file, a document that stands in for the server's
+    // until plumaMusic.getTrackFile gives one; an album or a playlist is a card of a link.
+    public interface MessageMediaPlumaMusic {
     }
 
-    public static class TL_messageMediaPlumaTrack extends MessageMediaPlumaMusic {
+    public static class TL_messageMediaPlumaTrack extends TLRPC.TL_messageMediaDocument implements MessageMediaPlumaMusic {
         public static final int constructor = 0x4febfc20;
 
         public TL_plumaMusicTrack track;
@@ -1169,6 +1172,21 @@ public final class TL_plumaMusic {
             if (hasFlag(flags, FLAG_0)) {
                 start_ts = stream.readInt32(exception);
             }
+            standIn();
+        }
+
+        // No document of the server has this id, and it is never asked for.
+        public void standIn() {
+            final TLRPC.TL_document file = new TLRPC.TL_document();
+            file.id = -track.id;
+            file.file_reference = new byte[0];
+            file.mime_type = "audio/mp4";
+            final TLRPC.TL_documentAttributeAudio audio = new TLRPC.TL_documentAttributeAudio();
+            audio.title = track.title;
+            audio.performer = track.performer;
+            audio.duration = track.duration;
+            file.attributes.add(audio);
+            document = file;
         }
 
         @Override
@@ -1182,7 +1200,7 @@ public final class TL_plumaMusic {
         }
     }
 
-    public static class TL_messageMediaPlumaAlbum extends MessageMediaPlumaMusic {
+    public static class TL_messageMediaPlumaAlbum extends TLRPC.TL_messageMediaWebPage implements MessageMediaPlumaMusic {
         public static final int constructor = 0x91b95484;
 
         public TL_plumaMusicAlbum album;
@@ -1190,6 +1208,11 @@ public final class TL_plumaMusic {
         @Override
         public void readParams(InputSerializedData stream, boolean exception) {
             album = TL_plumaMusicAlbum.TLdeserialize(stream, stream.readInt32(exception), exception);
+            standIn();
+        }
+
+        public void standIn() {
+            webpage = card(album.id, album.title, album.cover);
         }
 
         @Override
@@ -1199,7 +1222,7 @@ public final class TL_plumaMusic {
         }
     }
 
-    public static class TL_messageMediaPlumaPlaylist extends MessageMediaPlumaMusic {
+    public static class TL_messageMediaPlumaPlaylist extends TLRPC.TL_messageMediaWebPage implements MessageMediaPlumaMusic {
         public static final int constructor = 0xc7ebede0;
 
         public TL_plumaMusicPlaylist playlist;
@@ -1207,6 +1230,11 @@ public final class TL_plumaMusic {
         @Override
         public void readParams(InputSerializedData stream, boolean exception) {
             playlist = TL_plumaMusicPlaylist.TLdeserialize(stream, stream.readInt32(exception), exception);
+            standIn();
+        }
+
+        public void standIn() {
+            webpage = card(playlist.id, playlist.title, playlist.cover);
         }
 
         @Override
@@ -1214,6 +1242,20 @@ public final class TL_plumaMusic {
             stream.writeInt32(constructor);
             playlist.serializeToStream(stream);
         }
+    }
+
+    // The type of the card of an album or a playlist, by which the app's cells know it. What kind it
+    // is and the line under its name are the app's texts (PlumaMusicMedia).
+    public static final String CARD = "pluma_music";
+
+    private static TLRPC.WebPage card(long id, String title, TLRPC.Photo cover) {
+        final TLRPC.TL_webPage card = new TLRPC.TL_webPage();
+        card.id = id;
+        card.url = card.display_url = "";
+        card.type = CARD;
+        card.title = title;
+        card.photo = cover;
+        return card;
     }
 
     public static class TL_inputPrivacyKeyPlumaListening extends TLRPC.InputPrivacyKey {

@@ -22,6 +22,30 @@ public final class PlumaMusicQueue extends MessagesController.SavedMusicList {
 
     private final CharSequence title;
     private final Loader loader;
+    // A queue of the user's own listening goes on with similar music; one track that is only tried
+    // for its timecode does not.
+    private boolean goesOn = true;
+    private boolean radio;
+    // The user has put the shuffled tracks in an order of their own.
+    private boolean ordered;
+
+    private static final String ENDLESS = "plumaMusicEndless";
+
+    static boolean isEndless() {
+        return MessagesController.getGlobalMainSettings().getBoolean(ENDLESS, true);
+    }
+
+    static void setEndless(boolean on) {
+        MessagesController.getGlobalMainSettings().edit().putBoolean(ENDLESS, on).apply();
+        final PlumaMusicQueue queue = PlumaMusicPlayer.queue();
+        if (on && queue != null) {
+            queue.load();
+        }
+    }
+
+    void setGoesOn(boolean goesOn) {
+        this.goesOn = goesOn;
+    }
     // The tracks the user put to play next, in their order: a shuffled queue plays them first too.
     private final LinkedHashSet<MessageObject> next = new LinkedHashSet<>();
 
@@ -43,31 +67,51 @@ public final class PlumaMusicQueue extends MessagesController.SavedMusicList {
 
     @Override
     public void load() {
-        if (loading || endReached || list.isEmpty()) {
+        if (loading || list.isEmpty()) {
             return;
         }
-        loading = true;
-        loader.load(((PlumaMusicMessage) list.get(list.size() - 1)).track, tracks -> {
-            loading = false;
-            if (tracks == null) {
-                return; // asked again when the next track starts
+        final TL_plumaMusic.TL_plumaMusicTrack last = ((PlumaMusicMessage) list.get(list.size() - 1)).track();
+        if (!endReached) {
+            loading = true;
+            loader.load(last, tracks -> loaded(tracks, false));
+        } else if (goesOn && !radio && isEndless() && SharedConfig.repeatMode == 0) {
+            loading = true;
+            final TL_plumaMusic.TL_getRadio method = new TL_plumaMusic.TL_getRadio();
+            method.track_id = last.id;
+            method.limit = RADIO_PAGE;
+            PlumaMusicApi.send(currentAccount, method, (items, error) ->
+                    loaded(items instanceof TL_plumaMusic.TL_items ? ((TL_plumaMusic.TL_items) items).tracks : null, true));
+        }
+    }
+
+    private static final int RADIO_PAGE = 25;
+
+    // tracks is null for a request that failed: it is made again when the next track starts.
+    private void loaded(List<TL_plumaMusic.TL_plumaMusicTrack> tracks, boolean similar) {
+        loading = false;
+        if (tracks == null) {
+            return;
+        }
+        final HashSet<Long> known = new HashSet<>();
+        for (MessageObject message : list) {
+            known.add(((PlumaMusicMessage) message).track().id);
+        }
+        final int before = list.size();
+        for (TL_plumaMusic.TL_plumaMusicTrack track : tracks) {
+            if (!track.unavailable && known.add(track.id)) {
+                list.add(PlumaMusicMessage.of(currentAccount, track));
             }
-            final HashSet<Long> known = new HashSet<>();
-            for (MessageObject message : list) {
-                known.add(((PlumaMusicMessage) message).track.id);
-            }
-            final int before = list.size();
-            for (TL_plumaMusic.TL_plumaMusicTrack track : tracks) {
-                if (!track.unavailable && known.add(track.id)) {
-                    list.add(PlumaMusicMessage.of(currentAccount, track));
-                }
-            }
-            totalCount = list.size();
-            endReached = list.size() == before;
-            if (!endReached) {
-                changed();
-            }
-        });
+        }
+        totalCount = list.size();
+        final boolean nothing = list.size() == before;
+        if (similar) {
+            radio = nothing; // there is nothing like it that has not played
+        } else {
+            endReached = nothing;
+        }
+        if (!nothing) {
+            changed();
+        }
     }
 
     // Puts tracks after the one that plays, or at the end.
@@ -90,19 +134,53 @@ public final class PlumaMusicQueue extends MessagesController.SavedMusicList {
         for (int place : PlumaMusicRules.insertNext(size, current, added.size())) {
             list.add(all.get(place));
         }
-        // The player keeps a list by the ids of its messages, a local one falling with each: those
-        // after the one that plays get new ids, in the new order.
+        renumber(current);
+        changed();
+    }
+
+    // The player keeps a list by the ids of its messages, a local one falling with each: those after
+    // this place get new ids, in the new order.
+    private void renumber(int current) {
         for (int i = current + 1; i < list.size(); i++) {
             list.get(i).messageOwner.id = SharedConfig.getLastLocalId();
         }
         totalCount = list.size();
-        changed();
+    }
+
+    // The user has moved or taken out tracks of what the player goes through.
+    void ordered(ArrayList<MessageObject> order, boolean shuffled) {
+        if (shuffled) {
+            ordered = true;
+            list.retainAll(order);
+            totalCount = list.size();
+        } else {
+            list.clear();
+            list.addAll(order);
+            renumber(list.indexOf(org.telegram.messenger.MediaController.getInstance().getPlayingMessageObject()));
+        }
+    }
+
+    // Shuffling was turned on or off: the order is made anew.
+    void reshuffled() {
+        ordered = false;
     }
 
     // The order of a shuffled queue: the track that plays, those put to play next, the rest by chance.
     public void shuffle(ArrayList<MessageObject> playlist, MessageObject playing, ArrayList<MessageObject> shuffled) {
         next.remove(playing);
         next.retainAll(playlist);
+        if (ordered && shuffled.contains(playing)) {
+            // The user's order stays, and what the queue got since comes after it.
+            shuffled.retainAll(playlist);
+            final ArrayList<MessageObject> added = new ArrayList<>(playlist);
+            added.removeAll(shuffled);
+            java.util.Collections.shuffle(added, Utilities.random);
+            shuffled.addAll(added);
+            final ArrayList<MessageObject> played = new ArrayList<>(shuffled.subList(0, shuffled.indexOf(playing)));
+            shuffled.removeAll(played);
+            shuffled.addAll(played);
+            return;
+        }
         final ArrayList<MessageObject> rest = new ArrayList<>(playlist);
         rest.remove(playing);
         rest.removeAll(next);

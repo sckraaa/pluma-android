@@ -175,6 +175,28 @@ final class PlumaMusicUi {
         return seconds <= 0 ? "" : AndroidUtilities.formatShortDuration(seconds);
     }
 
+    // The top and the bottom of a scrolling pane melt into what is under it.
+    static final class EdgeFade {
+        private final android.graphics.Paint paint = new android.graphics.Paint();
+
+        EdgeFade() {
+            paint.setXfermode(new android.graphics.PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
+        }
+
+        void draw(View view, Canvas canvas, int top, int bottom, Runnable content) {
+            final int width = view.getWidth(), height = view.getHeight();
+            canvas.saveLayer(0, 0, width, height, null);
+            content.run();
+            if (top > 0) {
+                paint.setShader(new android.graphics.LinearGradient(0, 0, 0, top, 0xff000000, 0, android.graphics.Shader.TileMode.CLAMP));
+                canvas.drawRect(0, 0, width, top, paint);
+            }
+            paint.setShader(new android.graphics.LinearGradient(0, height - bottom, 0, height, 0, 0xff000000, android.graphics.Shader.TileMode.CLAMP));
+            canvas.drawRect(0, height - bottom, width, height, paint);
+            canvas.restore();
+        }
+    }
+
     // The bars over the picture of the track that plays; they stand still while it is paused.
     static final class Bars extends Drawable {
         private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);

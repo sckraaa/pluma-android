@@ -55,10 +55,28 @@ public final class PlumaMusicSchemaTest {
                 if (object instanceof TLRPC.MessageMedia && !PlumaMusicSchema.isUnsupported((TLRPC.MessageMedia) object)) {
                     throw new AssertionError(line + ": not drawn as unsupported");
                 }
+                standIn(line, object);
             }
             final SerializedData out = new SerializedData();
             object.serializeToStream(out);
             System.out.println(hex(out.toByteArray()));
+        }
+    }
+
+    // What the media of a message is to the rest of the app: a music file with the names of the track,
+    // under an id no document of the server has, or the card of a link.
+    private static void standIn(String line, TLObject object) {
+        if (object instanceof TL_plumaMusic.TL_messageMediaPlumaTrack) {
+            final TL_plumaMusic.TL_messageMediaPlumaTrack media = (TL_plumaMusic.TL_messageMediaPlumaTrack) object;
+            final TLRPC.TL_document file = (TLRPC.TL_document) media.document;
+            final TLRPC.DocumentAttribute audio = file.attributes.get(0);
+            check(file.id == -media.track.id && audio.title.equals(media.track.title) && audio.performer.equals(media.track.performer)
+                    && audio.duration == media.track.duration, line + ": the file is not the track's");
+        } else if (object instanceof TL_plumaMusic.TL_messageMediaPlumaAlbum || object instanceof TL_plumaMusic.TL_messageMediaPlumaPlaylist) {
+            final TLRPC.WebPage card = ((TLRPC.MessageMedia) object).webpage;
+            final String title = object instanceof TL_plumaMusic.TL_messageMediaPlumaAlbum ? ((TL_plumaMusic.TL_messageMediaPlumaAlbum) object).album.title
+                    : ((TL_plumaMusic.TL_messageMediaPlumaPlaylist) object).playlist.title;
+            check(TL_plumaMusic.CARD.equals(card.type) && title.equals(card.title), line + ": the card is not the album's or the playlist's");
         }
     }
 

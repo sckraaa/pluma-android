@@ -4733,6 +4733,27 @@ class MentionAllTest(unittest.TestCase):
                     self.assertEqual(tree.read(rel).count(patch._mention_all_line(key, folder)), 1, (rel, key))
 
 
+class NoOtherDatacenterTest(unittest.TestCase):
+    """Half a minute without a network: a request looks for another datacenter, and there is none."""
+
+    def test_applies(self):
+        with tempfile.TemporaryDirectory() as d:
+            rel = "TMessagesProj/jni/tgnet/ConnectionsManager.cpp"
+            (pathlib.Path(d) / rel).parent.mkdir(parents=True)
+            tree = patch.Tree(pathlib.Path(d))
+            tree.write(rel, patch.NO_OTHER_DATACENTER[0] + "                datacenterId = allDc[index % allDc.size()];\n")
+            with self.assertRaises(patch.PatchError):
+                patch.verify_no_other_datacenter(tree)
+            patch.no_other_datacenter(tree)
+            patch.verify_no_other_datacenter(tree)
+            text = tree.read(rel)
+            self.assertLess(text.index("if (allDc.empty())"), text.index("% allDc.size()"))
+            # Upstream takes a second place to choose from: this one is looked at again.
+            tree.write(rel, text + "allDc[0 % allDc.size()]")
+            with self.assertRaises(patch.PatchError):
+                patch.verify_no_other_datacenter(tree)
+
+
 class MusicTest(unittest.TestCase):
     """The catalog of the Music section (music/): its sources copied into the app, its table of
     texts, no address but Pluma's and no name of the engine (task 141 of the server repository)."""
@@ -5000,12 +5021,13 @@ def tl_id(name, fields, result):
 
 class MusicAppTest(unittest.TestCase):
     """The Music section in the app: its place among the tabs, its tracks in the app's player and
-    its rules (tasks 144 to 148 of the server repository)."""
+    its rules (tasks 144 to 148 of the server repository), its things in the chats, the player, the
+    downloads and what others listen to (149 to 155)."""
 
     def tree(self, root):
-        for rel in {rel for rel, _, _ in patch.MUSIC_APP_EDITS}:
+        for rel in {rel for rel, _, _ in patch.MUSIC_EDITS}:
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
-            (root / rel).write_text("\n".join(old for r, old, _ in patch.MUSIC_APP_EDITS if r == rel), encoding="utf-8")
+            (root / rel).write_text("\n".join(old for r, old, _ in patch.MUSIC_EDITS if r == rel), encoding="utf-8")
         for rel, text in patch.music_sources().items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(text, encoding="utf-8")
@@ -5023,7 +5045,7 @@ class MusicAppTest(unittest.TestCase):
                 patch.music_app(tree)
 
     def test_upstream_changed(self):
-        for n, (rel, old, _) in enumerate(patch.MUSIC_APP_EDITS):
+        for n, (rel, old, _) in enumerate(patch.MUSIC_EDITS):
             with self.subTest(n), tempfile.TemporaryDirectory() as d:
                 tree = self.tree(pathlib.Path(d))
                 text = tree.read(rel)
@@ -5032,7 +5054,7 @@ class MusicAppTest(unittest.TestCase):
                     patch.music_app(tree)
 
     def test_damage(self):
-        for n, (rel, _, new) in enumerate(patch.MUSIC_APP_EDITS):
+        for n, (rel, _, new) in enumerate(patch.MUSIC_EDITS):
             with self.subTest(n), tempfile.TemporaryDirectory() as d:
                 tree = self.tree(pathlib.Path(d))
                 patch.music_app(tree)
@@ -5054,11 +5076,19 @@ class MusicAppTest(unittest.TestCase):
         sources = {pathlib.PurePosixPath(rel).name: text for rel, text in patch.music_sources().items()}
         self.assertIn("return PlumaMusicSchema.CAPABILITY > 0 && MessagesController.getInstance(account).config.plumaMusic.get();",
                       sources["PlumaMusic.java"])
-        player = sources["PlumaMusicPlayer.java"]
-        used = {m for _, _, new in patch.MUSIC_APP_EDITS for m in re.findall(r"PlumaMusicPlayer\.(\w+)\(", new)}
-        self.assertEqual(used, {"prepare", "prefetch", "isTrack", "requestReference", "coverName", "coverFile", "cover", "line", "isWaiting"})
-        for method in used:
-            self.assertRegex(player, rf"public static [\w.]+ {method}\(")
+        used = {m for _, _, new in patch.MUSIC_EDITS for m in re.findall(r"(?<!new )org\.telegram\.pluma\.music\.(PlumaMusic\w+)\.(\w+)\(", new)}
+        self.assertLessEqual({"prepare", "prefetch", "isTrack", "requestReference", "coverName", "coverFile", "cover", "line", "isWaiting",
+                              "localFile", "startFromTimecode"}, {m for c, m in used if c == "PlumaMusicPlayer"})
+        for name, method in sorted(used):
+            with self.subTest(f"{name}.{method}"):
+                self.assertRegex(sources[f"{name}.java"], rf"public static [\w.<>]+ {method}\(")
+
+    def test_nobody_moves_the_line_of_a_message(self):
+        # The owner's rule: neither a finger nor a screen reader moves the line of a track in a chat.
+        cell = [new for rel, _, new in patch.MUSIC_EDITS if rel == patch.CHAT_MESSAGE_CELL]
+        self.assertTrue(any("if (!plumaTrack && (MediaController.getInstance().isPlayingMessage(currentMessageObject)" in new for new in cell))
+        reader = [new for rel, _, new in patch.MUSIC_EDITS if rel == patch.CHAT_ACCESSIBILITY]
+        self.assertTrue(any("&& !org.telegram.pluma.music.PlumaMusicMedia.isTrack(cell.currentMessageObject)" in new for new in reader))
 
     def test_kinds_of_home(self):
         # Every section the server may send has a title (home.Kinds of the server's
@@ -5092,7 +5122,7 @@ class MusicAppTest(unittest.TestCase):
     def test_real_upstream(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            for rel in {rel for rel, _, _ in patch.MUSIC_APP_EDITS}:
+            for rel in {rel for rel, _, _ in patch.MUSIC_EDITS}:
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(UPSTREAM / rel, root / rel)
             for rel, text in patch.music_sources().items():
@@ -5181,7 +5211,7 @@ class MusicSchemaTest(unittest.TestCase):
                 self.assertEqual(f"{number:08x}", f"{tl_id(name, fields, result):08x}")
                 self.assertEqual(capability, "music 1")
         # The catalog has a class with the id of every line, and no other id.
-        classes = re.findall(r"    public static class TL_(\w+) extends [\w.<>]+ \{\n"
+        classes = re.findall(r"    public static class TL_(\w+) extends [\w.<>]+(?: implements MessageMediaPlumaMusic)? \{\n"
                              r"        public static final int constructor = 0x([0-9a-f]{8});\n", self.java)
         self.assertEqual(sorted(classes), sorted((x[1].rpartition(".")[2], f"{x[2]:08x}") for x in self.schema))
         self.assertEqual(len(re.findall(r"= 0x[0-9a-f]+;", self.java)), len(self.schema))
@@ -5320,9 +5350,22 @@ public class Vector<T extends TLObject> extends TLObject {
         out = ["public class TLRPC {\n    public static final int LAYER = 237;\n"]
         for name in cls.HOOKS:
             fields = "public int flags; public String title; " if name.endswith("Media") else ""
+            if name == "MessageMedia":
+                fields += "public Document document; public WebPage webpage; "
             out.append(f"    public abstract static class {name} extends TLObject {{ {fields}}}\n")
         out.append("    public static class TL_messageMediaUnsupported extends MessageMedia { }\n"
-                   "    public static class TL_messageMediaEmpty extends MessageMedia { }\n")
+                   "    public static class TL_messageMediaEmpty extends MessageMedia { }\n"
+                   # What the section's media also are to the app: a music file, the card of a link.
+                   "    public static class TL_messageMediaDocument extends MessageMedia { }\n"
+                   "    public static class TL_messageMediaWebPage extends MessageMedia { }\n"
+                   "    public static class WebPage { public long id; public String url, display_url, type, title; public Photo photo; }\n"
+                   "    public static class TL_webPage extends WebPage { }\n"
+                   "    public static class DocumentAttribute { public String title, performer; public double duration; }\n"
+                   "    public static class TL_documentAttributeAudio extends DocumentAttribute { }\n"
+                   "    public static class TL_document extends Document {\n"
+                   "        public long id; public byte[] file_reference; public String mime_type;\n"
+                   "        public java.util.ArrayList<DocumentAttribute> attributes = new java.util.ArrayList<>();\n"
+                   "    }\n")
         for name, number in {**cls.TELEGRAM, "Bool": cls.BOOL_TRUE}.items():
             value = name != "Bool"
             out.append(f"    public static class {name} extends TLObject {{\n        public long value;\n"

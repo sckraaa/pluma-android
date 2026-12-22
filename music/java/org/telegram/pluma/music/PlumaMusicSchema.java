@@ -29,9 +29,9 @@ public final class PlumaMusicSchema {
         return (capability << 16) + layer;
     }
 
-    // A message drawn as one this version does not support: the section's media are, until their
-    // bubbles come (task 150 of the server repository); the message itself keeps them.
+    // A message drawn as one this version does not support: a build that does not declare the
+    // capability shows the section's media so, whatever they are.
     public static boolean isUnsupported(TLRPC.MessageMedia media) {
-        return media instanceof TLRPC.TL_messageMediaUnsupported || media instanceof TL_plumaMusic.MessageMediaPlumaMusic;
+        return media instanceof TLRPC.TL_messageMediaUnsupported || CAPABILITY == 0 && media instanceof TL_plumaMusic.MessageMediaPlumaMusic;
     }
 }

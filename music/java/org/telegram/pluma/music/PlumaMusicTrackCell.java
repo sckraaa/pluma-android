@@ -31,7 +31,7 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 // A track in a list: its picture or its number, its names, its menu. It follows the player: the
 // track that plays has moving bars, one that waits for its file a turning circle. One the source
 // has no recording of any more is grey and says so.
-final class PlumaMusicTrackCell extends FrameLayout implements NotificationCenter.NotificationCenterDelegate {
+final class PlumaMusicTrackCell extends FrameLayout implements NotificationCenter.NotificationCenterDelegate, PlumaMusicDownloads.Listener {
     static final int HEIGHT = 60;
 
     // How a list shows its tracks.
@@ -100,7 +100,7 @@ final class PlumaMusicTrackCell extends FrameLayout implements NotificationCente
         this.second = second != null ? second : track.performer;
         menu.setVisibility(onMenu == null ? GONE : VISIBLE);
         menu.setOnClickListener(onMenu);
-        final float alpha = track.unavailable ? 0.45f : 1f;
+        final float alpha = isGone() ? 0.45f : 1f;
         cover.setAlpha(alpha);
         title.setAlpha(alpha);
         number.setAlpha(alpha);
@@ -137,6 +137,24 @@ final class PlumaMusicTrackCell extends FrameLayout implements NotificationCente
                 : PlumaMusicUi.at(48, 48, false, Gravity.CENTER_VERTICAL, PlumaMusicUi.MARGIN, 0, 0, 0));
     }
 
+    // The source has no recording of it any more, and the device has none either.
+    private boolean isGone() {
+        return !PlumaMusicPlayer.isPlayable(UserConfig.selectedAccount, track);
+    }
+
+    private static CharSequence downloaded(CharSequence line) {
+        final android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder("d ").append(line);
+        final org.telegram.ui.Components.ColoredImageSpan icon = new org.telegram.ui.Components.ColoredImageSpan(R.drawable.msg_mini_download);
+        icon.setScale(0.9f, 0.9f);
+        text.setSpan(icon, 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return text;
+    }
+
+    @Override
+    public void onMusicDownloads() {
+        update();
+    }
+
     // What the player does with this track now.
     void update() {
         if (track == null) {
@@ -144,9 +162,10 @@ final class PlumaMusicTrackCell extends FrameLayout implements NotificationCente
         }
         final boolean current = PlumaMusicPlayer.isCurrent(track.id);
         final boolean waits = current && PlumaMusicPlayer.isWaiting();
-        final CharSequence line = track.unavailable ? LocaleController.getString(R.string.PlumaMusicTrackUnavailable)
+        final CharSequence line = isGone() ? LocaleController.getString(R.string.PlumaMusicTrackUnavailable)
                 : waits ? LocaleController.getString(R.string.PlumaMusicPreparing) : second;
-        subtitle.setText(line);
+        // A small arrow says that the track is on the device.
+        subtitle.setText(PlumaMusicDownloads.getInstance(UserConfig.selectedAccount).stateOf(track.id) == PlumaMusicDownloads.State.DONE && !waits ? downloaded(line) : line);
         subtitle.setVisibility(line.length() == 0 ? GONE : VISIBLE);
         title.setTranslationY(line.length() == 0 ? dp(10) : 0);
         final int accent = PlumaMusicUi.accent(resourcesProvider);
@@ -193,6 +212,7 @@ final class PlumaMusicTrackCell extends FrameLayout implements NotificationCente
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         observe(true);
+        PlumaMusicDownloads.getInstance(UserConfig.selectedAccount).addListener(this);
         update();
     }
 
@@ -200,6 +220,7 @@ final class PlumaMusicTrackCell extends FrameLayout implements NotificationCente
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         observe(false);
+        PlumaMusicDownloads.getInstance(UserConfig.selectedAccount).removeListener(this);
     }
 
     private void observe(boolean on) {
@@ -226,7 +247,7 @@ final class PlumaMusicTrackCell extends FrameLayout implements NotificationCente
             return;
         }
         info.setClassName("android.widget.Button");
-        final String action = track.unavailable ? null
+        final String action = isGone() ? null
                 : LocaleController.getString(PlumaMusicPlayer.isCurrent(track.id) && PlumaMusicPlayer.isPlaying() ? R.string.AccActionPause : R.string.AccActionPlay);
         info.setText(android.text.TextUtils.join(", ", new Object[]{
                 look == Look.COVER ? track.title : place + ", " + track.title, subtitle.getText(),
@@ -272,7 +293,7 @@ final class PlumaMusicTrackCell extends FrameLayout implements NotificationCente
         @Override
         public boolean contentsEquals(UItem a, UItem b) {
             return a.object == b.object && a.checked == b.checked && a.object2 == b.object2 && a.intValue == b.intValue && a.hideDivider == b.hideDivider
-                    && a.locked == b.locked;
+                    && a.locked == b.locked && android.text.TextUtils.equals(a.subtext, b.subtext);
         }
     }
 }

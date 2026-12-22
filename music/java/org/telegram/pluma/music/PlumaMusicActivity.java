@@ -13,6 +13,7 @@ import androidx.core.view.WindowInsetsCompat;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Components.LayoutHelper;
@@ -107,7 +108,7 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
     // --- The search ---
 
     private PlumaMusicSearch search;
-    private static final int LINE_RECENT = 100, LINE_SUGGESTION = 101;
+    private static final int LINE_RECENT = 100, LINE_SUGGESTION = 101, LINE_DOWNLOADED = 102;
     // Of each kind on the tab of everything.
     private static final int FEW_ARTISTS = 3, FEW_TRACKS = 6;
 
@@ -282,6 +283,10 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
 
     private void fillHome(ArrayList<UItem> items) {
         if (home == null) {
+            if (homeError == null && getConnectionsManager().getConnectionState() == ConnectionsManager.ConnectionStateWaitingForNetwork) {
+                items.add(UItem.asCustom(state.offline(() -> presentFragment(new PlumaMusicDownloadsActivity()))));
+                return;
+            }
             items.add(UItem.asCustom(homeError == null ? state.loading() : state.error(homeError, () -> {
                 loadHome();
                 update(true);
@@ -302,9 +307,9 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         final PlumaMusicListActivity.Part[] parts = PlumaMusicListActivity.Part.values();
         final int[] icons = {R.drawable.msg_list, R.drawable.msg_openprofile, R.drawable.msg_media, R.drawable.files_music, R.drawable.msg_recent};
         for (int i = 0; i < parts.length; i++) {
-            items.add(PlumaMusicCells.LineCell.Factory.of(1 + i, icons[i], string(PlumaMusicListActivity.title(parts[i])), false, true, i == parts.length - 1));
+            items.add(PlumaMusicCells.LineCell.Factory.of(1 + i, icons[i], string(PlumaMusicListActivity.title(parts[i])), false, true, false));
         }
-        // What is kept on the device comes here (task 153).
+        items.add(PlumaMusicCells.LineCell.Factory.of(LINE_DOWNLOADED, R.drawable.msg_download, string(R.string.PlumaMusicDownloaded), false, true, true));
         if (savedError != null) {
             items.add(UItem.asCustom(state.error(savedError, () -> {
                 loadSaved();
@@ -423,6 +428,8 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         } else if (row.id == LINE_RECENT || row.id == LINE_SUGGESTION) {
             header.setText(row.text.toString());
             search.submit(row.text.toString());
+        } else if (row.id == LINE_DOWNLOADED) {
+            presentFragment(new PlumaMusicDownloadsActivity());
         } else if (section == Section.LIBRARY && row.id >= 1 && row.id <= PlumaMusicListActivity.Part.values().length) {
             presentFragment(new PlumaMusicListActivity(PlumaMusicListActivity.Part.values()[row.id - 1]));
         }

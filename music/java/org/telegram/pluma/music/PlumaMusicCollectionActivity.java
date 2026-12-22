@@ -3,6 +3,7 @@ package org.telegram.pluma.music;
 import android.content.Context;
 import android.view.View;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
@@ -15,9 +16,10 @@ import java.util.List;
 // The page of an album, a playlist, a mix or a chart: its picture and names, two buttons and its
 // tracks. A playlist of the user's is edited here; its tracks are moved by a handle after
 // "Change the order".
-public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
+public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements PlumaMusicDownloads.Listener {
     private static final int HEADER_SAVE = 2;
     private static final int HEADER_ORDERED = 3;
+    private static final int HEADER_DOWNLOAD = 4;
 
     private PlumaMusicItem item;
     private final PlumaMusicPages pages;
@@ -27,6 +29,7 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
 
     private PlumaMusicCells.StateView state;
     private View saveButton, moreButton, orderedButton;
+    private org.telegram.ui.ActionBar.ActionBarMenuItem downloadButton;
     private boolean ordering, orderChanged, deleted;
 
     PlumaMusicCollectionActivity(PlumaMusicItem item) {
@@ -51,8 +54,58 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
     @Override
     public boolean onFragmentCreate() {
         super.onFragmentCreate();
+        downloads().addListener(this);
+        // What was downloaded as a whole is shown at once, and without a network.
+        final PlumaMusicDownloads.Collection kept = isWhole() ? downloads().collection(item) : null;
+        if (kept != null) {
+            tracks.addAll(downloads().tracksOf(kept));
+            loaded = !tracks.isEmpty();
+        }
         load();
         return true;
+    }
+
+    @Override
+    public void onFragmentDestroy() {
+        downloads().removeListener(this);
+        super.onFragmentDestroy();
+    }
+
+    private PlumaMusicDownloads downloads() {
+        return PlumaMusicDownloads.getInstance(currentAccount);
+    }
+
+    // An album or a playlist, not a mix or a chart, which are others tomorrow.
+    private boolean isWhole() {
+        return item.kind == PlumaMusicItem.Kind.ALBUM || item.kind == PlumaMusicItem.Kind.PLAYLIST;
+    }
+
+    @Override
+    public void onMusicDownloads() {
+        updateHeader();
+    }
+
+    private void updateDownload() {
+        final PlumaMusicDownloads.State state = downloads().stateOf(tracks);
+        final boolean done = state == PlumaMusicDownloads.State.DONE, loading = state == PlumaMusicDownloads.State.LOADING;
+        downloadButton.setVisibility(ordering || tracks.isEmpty() ? View.GONE : View.VISIBLE);
+        final int color = PlumaMusicUi.text(resourceProvider);
+        downloadButton.setIcon(done ? new PlumaMusicGlyph(PlumaMusicGlyph.Kind.DOWNLOADED, 24, color)
+                : loading ? new org.telegram.ui.Components.CircularProgressDrawable(AndroidUtilities.dp(18), AndroidUtilities.dp(2), color)
+                : getContext().getResources().getDrawable(R.drawable.msg_download).mutate());
+        downloadButton.setContentDescription(string(done ? R.string.PlumaMusicRemoveDownload : loading ? R.string.AccActionCancelDownload : R.string.PlumaMusicDownload));
+        downloadState = state;
+    }
+
+    private PlumaMusicDownloads.State downloadState;
+
+    private void toggleDownload() {
+        final PlumaMusicDownloads.State state = downloads().stateOf(tracks);
+        if (state == PlumaMusicDownloads.State.DONE || state == PlumaMusicDownloads.State.LOADING) {
+            downloads().remove(tracks);
+        } else {
+            withAll(all -> actions.download(all, item));
+        }
     }
 
     private void load() {
@@ -74,12 +127,40 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
                     }
                     tracks.clear();
                     tracks.addAll(album.tracks);
+                    loadMore();
                 }
                 shown();
             });
         } else {
             loadPage(true);
         }
+    }
+
+    // Under an album stand the others of its artist.
+    private PlumaMusicShelfCell.Content others;
+
+    private void loadMore() {
+        final TL_plumaMusic.TL_plumaMusicAlbum album = (TL_plumaMusic.TL_plumaMusicAlbum) item.source;
+        if (album.artist_id == 0 || others != null) {
+            return;
+        }
+        final TL_plumaMusic.TL_getArtist method = new TL_plumaMusic.TL_getArtist();
+        method.id = album.artist_id;
+        PlumaMusicApi.send(currentAccount, method, (artist, failure) -> {
+            if (artist == null) {
+                return; // the page is whole without them
+            }
+            final ArrayList<PlumaMusicItem> more = new ArrayList<>();
+            for (TL_plumaMusic.TL_plumaMusicAlbum other : artist.albums) {
+                if (other.id != album.id) {
+                    more.add(PlumaMusicItem.of(other));
+                }
+            }
+            if (!more.isEmpty()) {
+                others = new PlumaMusicShelfCell.Content("others " + album.id, PlumaMusicShelfCell.Look.SQUARES, more);
+                update(true);
+            }
+        });
     }
 
     // The server's answer in the colours the page was opened with.
@@ -148,6 +229,7 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
         if (item.kind == PlumaMusicItem.Kind.ALBUM) {
             saveButton = menu.addItem(HEADER_SAVE, R.drawable.msg_input_like);
         }
+        downloadButton = menu.addItem(HEADER_DOWNLOAD, R.drawable.msg_download);
         orderedButton = menu.addItem(HEADER_ORDERED, R.drawable.ic_ab_done);
         orderedButton.setContentDescription(string(R.string.Done));
         moreButton = menu.addItem(HEADER_MORE, R.drawable.ic_ab_other);
@@ -176,6 +258,9 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
             ((org.telegram.ui.ActionBar.ActionBarMenuItem) saveButton).setIcon(saved ? R.drawable.media_like_active : R.drawable.msg_input_like);
             saveButton.setContentDescription(string(saved ? R.string.PlumaMusicRemoveFromLibrary : R.string.PlumaMusicAddToLibrary));
         }
+        if (downloads().stateOf(tracks) != downloadState || (downloadButton.getVisibility() == View.VISIBLE) == (ordering || tracks.isEmpty())) {
+            updateDownload();
+        }
         orderedButton.setVisibility(ordering ? View.VISIBLE : View.GONE);
         moreButton.setVisibility(ordering ? View.GONE : View.VISIBLE);
     }
@@ -184,6 +269,8 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
     protected void onHeaderItem(int id) {
         if (id == HEADER_SAVE) {
             actions.saveAlbum(item.id, !PlumaMusicLibrary.getInstance(currentAccount).hasAlbum(item.id));
+        } else if (id == HEADER_DOWNLOAD) {
+            toggleDownload();
         } else if (id == HEADER_ORDERED) {
             setOrdering(false);
         } else if (id == HEADER_MORE) {
@@ -206,6 +293,9 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
         options.add(PlumaMusicActions.next(), string(R.string.PlumaMusicPlayNext), () -> withAll(all -> player.enqueue(currentAccount, all, false)));
         options.add(R.drawable.msg_list, string(R.string.PlumaMusicAddToQueue), () -> withAll(all -> player.enqueue(currentAccount, all, true)));
         options.add(R.drawable.msg_add, string(R.string.PlumaMusicAddToPlaylist), () -> withAll(actions::addToPlaylist));
+        if (isWhole()) {
+            options.add(R.drawable.msg_forward, string(R.string.PlumaMusicSendToChat), () -> actions.share(item));
+        }
         if (isOwn()) {
             final TL_plumaMusic.TL_plumaMusicPlaylist playlist = (TL_plumaMusic.TL_plumaMusicPlaylist) item.source;
             options.addGap();
@@ -219,7 +309,6 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
             options.addGap();
             options.add(R.drawable.msg_add, string(R.string.PlumaMusicNewPlaylist), () -> actions.createPlaylist(tracks, true));
         }
-        // Sending the album or the playlist to a chat comes here (task 151).
         options.show();
     }
 
@@ -339,6 +428,10 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
         if (pages != null && pages.hasMore() && error == null) {
             items.add(UItem.asCustom(state.loading()));
         }
+        if (others != null) {
+            items.add(PlumaMusicCells.HeaderCell.Factory.of(string(R.string.PlumaMusicMoreByArtist), null));
+            items.add(PlumaMusicShelfCell.Factory.of(others, actions));
+        }
     }
 
     private void setHead() {
@@ -364,7 +457,7 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen {
         }
         boolean playable = false;
         for (TL_plumaMusic.TL_plumaMusicTrack track : tracks) {
-            playable |= !track.unavailable;
+            playable |= PlumaMusicPlayer.isPlayable(currentAccount, track);
         }
         head.set(item, second, open, line, playable);
     }

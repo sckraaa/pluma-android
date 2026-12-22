@@ -60,10 +60,27 @@ public class PlumaMusicArtistActivity extends PlumaMusicScreen {
                     albums.add(PlumaMusicItem.of(album));
                 }
                 rows = pairs(albums);
+                latest = latest(albums);
             }
             updateHeader();
             update(true);
         });
+    }
+
+    // The album of the last year among several; null when their years are not known.
+    private PlumaMusicItem latest;
+
+    private static PlumaMusicItem latest(ArrayList<PlumaMusicItem> albums) {
+        PlumaMusicItem latest = null;
+        int year = 0;
+        for (PlumaMusicItem album : albums) {
+            final int of = ((TL_plumaMusic.TL_plumaMusicAlbum) album.source).year;
+            if (of > year) {
+                year = of;
+                latest = album;
+            }
+        }
+        return albums.size() > 1 ? latest : null;
     }
 
     // The items of a grid of two columns, row by row.
@@ -150,6 +167,10 @@ public class PlumaMusicArtistActivity extends PlumaMusicScreen {
                         anchor -> actions.trackMenu(track, anchor, null)));
             }
         }
+        if (latest != null) {
+            items.add(PlumaMusicCells.HeaderCell.Factory.of(string(R.string.PlumaMusicLatestRelease), null));
+            items.add(PlumaMusicCells.ItemCell.Factory.of(latest, String.valueOf(((TL_plumaMusic.TL_plumaMusicAlbum) latest.source).year), true));
+        }
         if (!albums.isEmpty()) {
             items.add(PlumaMusicCells.HeaderCell.Factory.of(string(R.string.PlumaMusicAlbums), null));
             for (PlumaMusicItem[] row : rows) {
@@ -162,6 +183,8 @@ public class PlumaMusicArtistActivity extends PlumaMusicScreen {
     protected void onItemClick(UItem row, View view) {
         if (row.object instanceof TL_plumaMusic.TL_plumaMusicTrack) {
             actions.play(tracks, tracks.indexOf(row.object), item.title, null);
+        } else if (row.object instanceof PlumaMusicItem) {
+            actions.onItemClick((PlumaMusicItem) row.object);
         }
     }
 }

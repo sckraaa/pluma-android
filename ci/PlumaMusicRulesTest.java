@@ -10,6 +10,8 @@ public final class PlumaMusicRulesTest {
     public static void main(String[] args) {
         errors();
         start();
+        timecode();
+        lyrics();
         queue();
         colours();
         titles();
@@ -55,6 +57,28 @@ public final class PlumaMusicRulesTest {
         check(PlumaMusicRules.startFraction(188, 188) == -1, "the end is no place to start");
         check(PlumaMusicRules.startFraction(200, 188) == -1, "past the end: another recording may be shorter");
         check(PlumaMusicRules.startFraction(47, 0) == -1, "a length that is not known");
+    }
+
+    // The second a track is sent to start at, and the place of the line for it.
+    private static void timecode() {
+        check(PlumaMusicRules.isTimecode(72, 236) && PlumaMusicRules.isTimecode(235, 236), "within the track");
+        check(!PlumaMusicRules.isTimecode(0, 236) && !PlumaMusicRules.isTimecode(-3, 236), "the beginning is no timecode");
+        check(!PlumaMusicRules.isTimecode(236, 236), "the server drops one at the end");
+        check(PlumaMusicRules.isTimecode(72, 0), "a length that is not known");
+        check(PlumaMusicRules.secondAt(0, 236) == 0 && PlumaMusicRules.secondAt(1, 236) == 235, "the ends of the line");
+        check(PlumaMusicRules.secondAt(-1, 236) == 0 && PlumaMusicRules.secondAt(2, 236) == 235, "a finger past the ends");
+        for (int second = 0; second < 236; second++) {
+            check(PlumaMusicRules.secondAt(PlumaMusicRules.placeOf(second, 236), 236) == second, "there and back at " + second);
+        }
+        check(PlumaMusicRules.placeOf(5, 1) == 0 && PlumaMusicRules.placeOf(5, 0) == 0, "no line for a track without a length");
+    }
+
+    private static void lyrics() {
+        final int[] times = {1000, 4000, -1, 9000};
+        check(PlumaMusicRules.lineAt(times, 0) == -1, "before the first line");
+        check(PlumaMusicRules.lineAt(times, 1000) == 0 && PlumaMusicRules.lineAt(times, 3999) == 0, "the first line");
+        check(PlumaMusicRules.lineAt(times, 5000) == 1, "a line without a time is not sung by itself");
+        check(PlumaMusicRules.lineAt(times, 100000) == 3 && PlumaMusicRules.lineAt(new int[0], 5) == -1, "the last line, and none");
     }
 
     private static void queue() {

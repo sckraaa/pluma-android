@@ -14,12 +14,26 @@ fails the build like any file of the app.
     screen for the app's tabs, and the updates that are its own.
   - Playing: `PlumaMusicPlayer.java` (what the app's player asks of the
     section, the request for a track's file, the reports to the server),
-    `PlumaMusicMessage.java` (a track as the player takes it),
+    `PlumaMusicFile.java` (the file of a track in a message, of the queue or of a
+    chat), `PlumaMusicMessage.java` (a message that is in no chat),
     `PlumaMusicQueue.java` (what plays after what), `PlumaMusicRules.java`
     (what an error means, where a track starts; no Android in it).
   - The server's answers: `PlumaMusicApi.java`, `PlumaMusicPages.java` (lists
     given in pages), `PlumaMusicLibrary.java` (the hearts),
     `PlumaMusicHome.java`, `PlumaMusicSearch.java`.
+  - In a message: `PlumaMusicMedia.java` (what a track, an album and a playlist
+    are to the app and to the server, and how they are told in a line),
+    `PlumaMusicBubble.java` (the line of a track), `PlumaMusicChat.java` (the
+    menu, the card, forwarding), `PlumaMusicShare.java` (the window of sharing
+    and sending), `PlumaMusicTimecode.java` with `PlumaMusicLine.java` and
+    `PlumaMusicPreview.java` (the timecode, its line and what is heard while it
+    moves), `PlumaMusicAttach.java` with `PlumaMusicAttachCell.java` (the
+    paperclip).
+  - The player: `PlumaMusicPlayerSheet.java`, `PlumaMusicLyrics.java`,
+    `PlumaMusicNext.java` (the queue), `PlumaMusicGlyph.java`,
+    `PlumaMusicClip.java`.
+  - Others: `PlumaMusicListening.java`. The device:
+    `PlumaMusicDownloads.java`, `PlumaMusicDownloadsActivity.java`.
   - The screens: `PlumaMusicScreen.java` (what they share),
     `PlumaMusicActivity.java` (the tab: home, library, search) with
     `PlumaMusicHeader.java`, `PlumaMusicCollectionActivity.java` (an album, a
@@ -49,7 +63,7 @@ fails the build like any file of the app.
   each; the server's `pkg/langpack/own.json` has them in every language of its
   packs.
 
-The edits of the app's own code that call the section are `MUSIC_APP_EDITS` of
+The edits of the app's own code that call the section are `MUSIC_EDITS` of
 `ci/patch.py` (`MusicAppTest`); `ci/PlumaMusicRulesTest.java` runs the rules and
 the palette on a JVM.
 

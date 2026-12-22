@@ -256,12 +256,13 @@ final class PlumaMusicCells {
             addView(end, PlumaMusicUi.at(24, 24, true, Gravity.CENTER_VERTICAL, 0, 0, 12, 0));
         }
 
-        void set(int iconRes, CharSequence text, boolean accent, boolean chevron, boolean divider) {
+        void set(int iconRes, CharSequence text, boolean accent, boolean red, boolean chevron, boolean divider) {
             this.divider = divider;
             icon.setImageResource(iconRes);
-            PlumaMusicUi.tint(icon, accent || chevron ? PlumaMusicUi.accent(resourcesProvider) : PlumaMusicUi.gray(resourcesProvider));
+            final int warning = Theme.getColor(Theme.key_text_RedRegular, resourcesProvider);
+            PlumaMusicUi.tint(icon, red ? warning : accent || chevron ? PlumaMusicUi.accent(resourcesProvider) : PlumaMusicUi.gray(resourcesProvider));
             title.setText(text);
-            title.setTextColor(accent ? PlumaMusicUi.accent(resourcesProvider) : PlumaMusicUi.text(resourcesProvider));
+            title.setTextColor(red ? warning : accent ? PlumaMusicUi.accent(resourcesProvider) : PlumaMusicUi.text(resourcesProvider));
             end.setVisibility(chevron ? VISIBLE : GONE);
             PlumaMusicUi.tint(end, Theme.multAlpha(PlumaMusicUi.gray(resourcesProvider), 0.6f));
             setContentDescription(text);
@@ -293,7 +294,7 @@ final class PlumaMusicCells {
 
             @Override
             public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                ((LineCell) view).set(item.iconResId, item.text, item.accent, item.checked, !item.hideDivider);
+                ((LineCell) view).set(item.iconResId, item.text, item.accent, item.red, item.checked, !item.hideDivider);
             }
 
             static UItem of(int id, int icon, CharSequence text, boolean accent, boolean chevron, boolean last) {
@@ -598,6 +599,13 @@ final class PlumaMusicCells {
 
         StateView empty(int iconRes, CharSequence titleText, CharSequence line) {
             show(false, iconRes, titleText, line, null, null);
+            return this;
+        }
+
+        // There is no network: what is on the device plays without it.
+        StateView offline(Runnable open) {
+            show(false, R.drawable.msg_download, LocaleController.getString(R.string.PlumaMusicOfflineTitle), LocaleController.getString(R.string.PlumaMusicOfflineText),
+                    LocaleController.getString(R.string.PlumaMusicDownloaded), v -> open.run());
             return this;
         }
 

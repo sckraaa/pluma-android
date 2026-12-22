@@ -292,6 +292,8 @@ final class PlumaMusicShelfCell extends FrameLayout {
         private final PlumaMusicCoverView[] fan = new PlumaMusicCoverView[3];
         private final ImageView play, shuffle, menu;
         private static final int INK = 0xd9000000;
+        // The words end before the fan begins: its left cover leans to 157 dp from the card's edge.
+        private static final int TEXT_WIDTH = 126;
 
         PickCard(Context context) {
             super(context);
@@ -317,12 +319,12 @@ final class PlumaMusicShelfCell extends FrameLayout {
                         outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(12));
                     }
                 });
-                card.addView(fan[i], PlumaMusicUi.at(86, 86, true, Gravity.TOP, 0, i == 1 ? 24 : 32, 38 - (i - 1) * 22, 0));
+                card.addView(fan[i], PlumaMusicUi.at(82, 82, true, Gravity.TOP, 0, i == 1 ? 26 : 34, 38 - (i - 1) * 20, 0));
             }
             caption = PlumaMusicUi.textView(context, 11, true, 1);
             caption.setTextColor(0x8c000000);
             caption.setLetterSpacing(0.03f);
-            card.addView(caption, PlumaMusicUi.at(160, 16, false, Gravity.TOP, 18, 18, 0, 0));
+            card.addView(caption, PlumaMusicUi.at(TEXT_WIDTH, 16, false, Gravity.TOP, 18, 18, 0, 0));
             title = PlumaMusicUi.textView(context, 22, true, 2);
             title.setTextColor(INK);
             title.setGravity(PlumaMusicUi.start() | Gravity.TOP);
@@ -333,7 +335,7 @@ final class PlumaMusicShelfCell extends FrameLayout {
             texts.setOrientation(LinearLayout.VERTICAL);
             texts.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             texts.addView(subtitle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
-            card.addView(texts, PlumaMusicUi.at(130, LayoutHelper.WRAP_CONTENT, false, Gravity.TOP, 18, 36, 0, 0));
+            card.addView(texts, PlumaMusicUi.at(TEXT_WIDTH, LayoutHelper.WRAP_CONTENT, false, Gravity.TOP, 18, 36, 0, 0));
 
             play = PlumaMusicUi.icon(context, R.drawable.msg_round_play_m, R.string.AccActionPlay);
             play.setBackground(Theme.createSimpleSelectorCircleDrawable(dp(50), INK, 0xff404040));
@@ -359,9 +361,9 @@ final class PlumaMusicShelfCell extends FrameLayout {
                 final int n = covers.size() == 1 ? (i == 1 ? 0 : -1) : i < covers.size() ? i : -1;
                 fan[i].setVisibility(n < 0 ? GONE : VISIBLE);
                 fan[i].setRotation((i - 1) * 11 + 4);
-                fan[i].setPivotY(dp(86));
+                fan[i].setPivotY(dp(82));
                 if (n >= 0) {
-                    fan[i].set(covers.get(n), covers.get(n), 86, 12, false, null);
+                    fan[i].set(covers.get(n), covers.get(n), 82, 12, false, null);
                 }
             }
             play.setOnClickListener(v -> delegate.onItemPlay(item, false));
