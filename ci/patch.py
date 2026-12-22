@@ -20,7 +20,9 @@ colours on the call screens, the server's HTTPS CDN reached over https://
 only in a server build, maps drawn by MapLibre from the server's tiles with
 no source on Google's maps and no key for them in a manifest, folders with
 Pluma's name, Premium's gradient in the palette's sage, News shown only by the
-server's config).
+server's config, the Music section's sources as music/ has them, with no
+address but Pluma's and its texts in every bundled language, its schema read by
+TLRPC and said in initConnection only by a build that shows it).
 
 Standard library only, so the CI and a developer machine run it as is.
 """
@@ -35,6 +37,9 @@ import json
 import pathlib
 import re
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import music as music_catalog  # noqa: E402
 
 ABIS = ("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
 
@@ -475,6 +480,9 @@ def patch(tree, c):
     voice_colours(tree)
     feature_defaults(tree)
     speech_language(tree)
+    music(tree)
+    music_schema(tree)
+    music_app(tree)
 
 
 # --- the server's edges -------------------------------------------------------
@@ -7608,6 +7616,7 @@ def verify(tree, c):
     cm = tree.read("TMessagesProj/jni/tgnet/ConnectionsManager.cpp")
     if cm.count('datacenter->addAddressAndPort("') != 1 + (1 if c.ipv6 else 0):
         raise PatchError("ConnectionsManager.cpp: unexpected datacenter addresses")
+    verify_no_other_datacenter(tree)
     hs = tree.read("TMessagesProj/jni/tgnet/Handshake.cpp")
     if hs.count("serverPublicKeysFingerprints.push_back(") != 1 or f"{c.fingerprint:#018x}" not in hs:
         raise PatchError("Handshake.cpp: the server key is not the only one")
@@ -7646,6 +7655,9 @@ def verify(tree, c):
     verify_voice_colours(tree)
     verify_feature_defaults(tree)
     verify_speech_language(tree)
+    verify_music(tree)
+    verify_music_schema(tree)
+    verify_music_app(tree)
 
 
 
@@ -14539,6 +14551,1601 @@ def verify_speech_language(tree):
         if tree.read(rel).count(new) != 1:
             line = next((x for x in new.splitlines() if "pluma" in x), new.splitlines()[0])
             raise PatchError(f"{rel}: the language of recorded messages, {line.strip()!r}, is not there")
+
+
+# --- The Music section -----------------------------------------------------------
+# Task 141 of the server repository (ADR 0077, sections 11 and 12). The section is
+# code of its own, too large to be strings of this script: real sources in music/
+# of this repository, which the patch copies into the app and Gradle compiles with
+# it (ci/build.sh, the build job of CI).
+# - music/java goes to TMessagesProj/src/main/java as it is: the package
+#   org.telegram.pluma.music, which upstream does not have; no file of upstream is
+#   replaced, and the package holds the catalog's files alone.
+# - music/strings.json is the section's table of texts, one for the five clients,
+#   with the key of each (ci/music.py, the same file in the five repositories,
+#   checks it); the app takes the languages it bundles, and the server's language
+#   pack has them all (pkg/langpack/own.json). The texts are the pack's (an
+#   apostrophe as it is), turned into resource text here.
+# - The texts the user sees are keys of the table: a literal given to a method
+#   that shows text fails the check, and so does a key of the section the table
+#   lacks. A key the app does not use is no error: the string may be another
+#   client's.
+# - The section talks to Pluma only (ADR 0077, section 12): no string literal of
+#   the catalog and no text of the table may name a host, an IP address or a URL,
+#   except what MUSIC_HOSTS_ALLOWED allows; the addresses of Pluma come from the
+#   server.
+# - The name of the engine behind the section never shows (ENGINE_NAME_SHA256).
+MUSIC = pathlib.Path(__file__).resolve().parent.parent / "music"
+MUSIC_JAVA = MUSIC / "java"
+MUSIC_PACKAGE = "org/telegram/pluma/music"
+MUSIC_TREE = f"{MAIN}/java"
+MUSIC_KEY_USE = re.compile(r"\bR\.string\.(PlumaMusic[A-Za-z0-9_]*)\b")
+# The language of the table and the folder of strings.xml the app bundles it in.
+MUSIC_FOLDERS = {"en": "values", "ar": "values-ar", "de": "values-de", "es": "values-es", "it": "values-it",
+                 "ko": "values-ko", "nl": "values-nl", "pt-br": "values-pt-rBR", "ru": "values-ru",
+                 "uk": "values-uk"}
+# The hosts the section may name, Pluma's own: none yet, the server gives them.
+MUSIC_HOSTS_ALLOWED = frozenset()
+# The methods that show the text they are given. A literal with a letter in their
+# arguments is a text the user sees, which must be a key of the table instead.
+MUSIC_TEXT_SINKS = re.compile(
+    r"\b(?:setText|setTitle|setSubtitle|setHint|setContentDescription|setMessage|setPositiveButton"
+    r"|setNegativeButton|setNeutralButton|setButton|makeText|addItem|addSubItem|setTextAndIcon|setTextAndValue"
+    r"|setTextAndCheck|setTextAndValueAndIcon|createSimpleBulletin|createErrorBulletin|showSimpleAlert"
+    r"|showSimpleToast)\s*\(")
+# A key of the language pack by its name instead of R.string: the check could
+# not see it.
+MUSIC_KEY_BY_NAME = re.compile(r"\bLocaleController\s*\.\s*(?:getString|formatString|formatPluralString\w*)"
+                               r"\s*\(\s*\"")
+JAVA_TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"""(.*?)"""|"((?:[^"\\\n]|\\.)*)"|\'(?:[^\'\\\n]|\\.)*\'', re.S)
+JAVA_UNICODE_ESCAPE = re.compile(r"\\u+([0-9A-Fa-f]{4})")
+
+# Addresses in a text. A host name is a dotted name whose last label is a
+# top-level domain this check knows: every country's and the common generic
+# ones. A dotted name of the code (a package, a class, a file) ends otherwise.
+ADDRESS_COUNTRY_TLDS = frozenset("""
+ac ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bm bn bo bq br bs bt bv bw by
+bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg er es et eu fi fj fk
+fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir
+is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mg mh mk ml
+mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn
+pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st su sv sx sy sz tc td tf
+tg th tj tk tl tm tn to tr tt tv tw tz ua ug uk us uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw
+""".split())
+ADDRESS_GENERIC_TLDS = frozenset("""
+com net org info biz name pro edu gov mil int arpa aero asia cat coop jobs mobi museum post tel travel xxx
+app dev page cloud online site website web space store shop tech top xyz club live stream video audio music
+radio media news blog link click world today life fun digital network services systems solutions agency
+studio design art email zone one global group company center academy expert guru support host hosting
+download watch tube movie film show photo photos pics pictures gallery social chat game games play band fans
+rocks ninja lol wtf local localdomain internal lan home onion test example invalid google youtube apple
+amazon microsoft yandex spotify deezer
+""".split())
+ADDRESS_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://([^/?#\s\"'\\]*)", re.I)
+ADDRESS_SCHEME = re.compile(r"(?<![\w.+-])(?:https?|wss?|s?ftps?|rtmps?|rtsp|mailto)(?![\w+-])", re.I)
+ADDRESS_IPV4 = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])")
+ADDRESS_IPV6 = re.compile(r"(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:.])")
+ADDRESS_HOST = re.compile(r"(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63})(?![\w-])", re.I)
+ADDRESS_LOCALHOST = re.compile(r"(?<![\w.-])localhost(?![\w-])", re.I)
+
+# The name of the engine behind the Music section (ADR 0077, section 3) never
+# shows: in the app, in its strings and in this repository. Its terms forbid the
+# name, and the check carries only its SHA-256, so as not to name it either. Words
+# are split at changes of case and at anything but letters and digits.
+ENGINE_NAME_SHA256 = "e5cd9f39c603e01d4b322fdd96c2fc0e385bf4eaebee85e5682879c6ae4f3a57"
+WORD_PART = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+")
+
+
+def engine_name_found(text):
+    """Whether text names the engine of the Music section."""
+    for word in re.findall(r"[A-Za-z0-9]+", text):
+        for part in WORD_PART.findall(word):
+            if hashlib.sha256(part.lower().encode()).hexdigest() == ENGINE_NAME_SHA256:
+                return True
+    return False
+
+
+def addresses(text):
+    """The host names, IP addresses and URLs text names, but those
+    MUSIC_HOSTS_ALLOWED allows."""
+    allowed = MUSIC_HOSTS_ALLOWED
+    found = []
+    for m in ADDRESS_URL.finditer(text):
+        host = m.group(1).rpartition("@")[2]
+        host = host[1:host.find("]")] if host.startswith("[") else host.partition(":")[0]
+        if host.lower() not in allowed:
+            found.append(m.group(0))
+    rest = ADDRESS_URL.sub(" ", text)
+    found += [m.group(0) for m in ADDRESS_SCHEME.finditer(rest)]
+    for regex in (ADDRESS_IPV4, ADDRESS_IPV6):
+        for m in regex.finditer(rest):
+            try:
+                ipaddress.ip_address(m.group(0))
+            except ValueError:
+                continue
+            if m.group(0).lower() not in allowed:
+                found.append(m.group(0))
+    for m in ADDRESS_HOST.finditer(rest):
+        tld = m.group(1).lower()
+        if (tld in ADDRESS_COUNTRY_TLDS or tld in ADDRESS_GENERIC_TLDS) and m.group(0).lower() not in allowed:
+            found.append(m.group(0))
+    found += [m.group(0) for m in ADDRESS_LOCALHOST.finditer(rest) if m.group(0).lower() not in allowed]
+    return found
+
+
+def java_literals(text):
+    """The string literals of Java source, comments aside, with their unicode
+    escapes read."""
+    out = []
+    for m in JAVA_TOKEN.finditer(JAVA_UNICODE_ESCAPE.sub(lambda e: chr(int(e.group(1), 16)), text)):
+        if m.group(1) is not None or m.group(2) is not None:
+            out.append(m.group(1) if m.group(1) is not None else m.group(2))
+    return out
+
+
+def _call_arguments(text, start):
+    """What lies between the parenthesis that opens at start - 1 and the one
+    that closes it."""
+    depth = 1
+    for i in range(start, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start:i]
+    return text[start:]
+
+
+def java_user_texts(text):
+    """The literals with a letter given to a method that shows text, and the
+    keys of the language pack given by their name."""
+    literals = []
+
+    def mask(m):
+        if m.group(0).startswith("/"):
+            return " "
+        if m.group(1) is None and m.group(2) is None:
+            return "''"
+        literals.append(m.group(1) if m.group(1) is not None else m.group(2))
+        return f'"\0{len(literals) - 1}\0"'
+
+    masked = JAVA_TOKEN.sub(mask, JAVA_UNICODE_ESCAPE.sub(lambda e: chr(int(e.group(1), 16)), text))
+    found = [m.group(0) for m in MUSIC_KEY_BY_NAME.finditer(masked)]
+    for m in MUSIC_TEXT_SINKS.finditer(masked):
+        for index in re.findall(r'"\0(\d+)\0"', _call_arguments(masked, m.end())):
+            literal = literals[int(index)]
+            if any(ch.isalpha() for ch in literal):
+                found.append(f'{m.group(0)}"{literal}"')
+    return found
+
+
+def music_sources():
+    """{path in the tree: text} of the catalog, music/java."""
+    files = {}
+    for p in sorted(MUSIC_JAVA.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(MUSIC_JAVA).as_posix()
+        if p.suffix != ".java" or not rel.startswith(MUSIC_PACKAGE + "/"):
+            raise PatchError(f"music/java/{rel}: the catalog holds Java sources of {MUSIC_PACKAGE} alone")
+        text = p.read_text(encoding="utf-8")
+        package = rel.rpartition("/")[0].replace("/", ".")
+        if not re.match(rf"package {re.escape(package)};\n", text):
+            raise PatchError(f"music/java/{rel}: not in the package of its folder, {package}")
+        files[f"{MUSIC_TREE}/{rel}"] = text
+    if not files:
+        raise PatchError("music/java: no sources")
+    return files
+
+
+def music_strings():
+    """{key: {folder: resource text}} of music/strings.json, checked
+    (ci/music.py): the app's keys, each in every language it bundles."""
+    try:
+        entries = music_catalog.strings("android", tuple(MUSIC_FOLDERS), MUSIC)
+    except music_catalog.CatalogError as e:
+        raise PatchError(str(e)) from None
+    out = {}
+    for key, texts in entries:
+        out[key] = {}
+        for language, text in texts.items():
+            where = f"music/strings.json: {key} in {language}"
+            try:
+                resource = resource_text(text)
+            except PatchError as e:
+                raise PatchError(f"{where}: {e}")
+            if not valid_resource_text(resource):
+                raise PatchError(f"{where}: not resource text: {text[:80]!r}")
+            out[key][MUSIC_FOLDERS[language]] = resource
+    return out
+
+
+def _music_line(key, text):
+    return f'    <string name="{key}">{text}</string>\n'
+
+
+def check_music_sources(files, keys):
+    """The catalog's sources: no address in a literal, no text the user sees
+    outside the table, every key of the section in the table, no engine."""
+    for rel, text in files.items():
+        if engine_name_found(rel) or engine_name_found(text):
+            raise PatchError(f"{rel}: names the engine of the Music section")
+        for literal in java_literals(text):
+            found = addresses(literal)
+            if found:
+                raise PatchError(f"{rel}: the literal {literal[:80]!r} names {found[0]!r}; "
+                                 "the Music section talks to Pluma only")
+        texts = java_user_texts(text)
+        if texts:
+            raise PatchError(f"{rel}: {texts[0][:80]!r} shows a text that is not a key of music/strings.json")
+        for key in MUSIC_KEY_USE.findall(text):
+            if key not in keys:
+                raise PatchError(f"{rel}: R.string.{key} is not in music/strings.json")
+
+
+def music(tree):
+    files = music_sources()
+    strings = music_strings()
+    check_music_sources(files, strings)
+    # Everything checked before anything is written: no file of the catalog and
+    # no key of the table is upstream's.
+    package = tree.root / MUSIC_TREE / MUSIC_PACKAGE
+    if package.is_file() or (package.is_dir() and any(p.is_file() for p in package.rglob("*"))):
+        raise PatchError(f"{MUSIC_TREE}/{MUSIC_PACKAGE}: upstream has the package of the Music section")
+    xml = {p.parent.name: str(p.relative_to(tree.root)) for p in sorted((tree.root / RES).glob("values*/strings.xml"))}
+    if set(xml) != set(MUSIC_FOLDERS.values()):
+        raise PatchError(f"{RES}: strings.xml in {', '.join(sorted(xml))}, music/strings.json has "
+                         f"{', '.join(sorted(MUSIC_FOLDERS.values()))}")
+    for rel in xml.values():
+        for key in strings:
+            if f'<string name="{key}">' in tree.read(rel):
+                raise PatchError(f"{rel}: upstream has a string {key}")
+    for rel, text in files.items():
+        (tree.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        tree.write(rel, text)
+    for folder, rel in xml.items():
+        tree.replace(rel, "</resources>",
+                     "".join(_music_line(key, texts[folder]) for key, texts in strings.items()) + "</resources>")
+
+
+def verify_music(tree):
+    files = music_sources()
+    strings = music_strings()
+    package = tree.root / MUSIC_TREE / MUSIC_PACKAGE
+    there = {p.relative_to(tree.root).as_posix() for p in package.rglob("*") if p.is_file()} if package.is_dir() else set()
+    if there != set(files):
+        raise PatchError(f"{MUSIC_TREE}/{MUSIC_PACKAGE}: {', '.join(sorted(there ^ set(files))[:3])} "
+                         "differ from the catalog of the Music section (music/java)")
+    copied = {rel: tree.read(rel) for rel in files}
+    if copied != files:
+        raise PatchError(f"{', '.join(rel for rel in files if copied[rel] != files[rel])}: "
+                         "not the catalog of the Music section (music/java)")
+    check_music_sources(copied, strings)
+    for p in sorted((tree.root / RES).glob("values*/strings.xml")):
+        text = p.read_text(encoding="utf-8")
+        for key, texts in strings.items():
+            if (p.parent.name not in texts or text.count(_music_line(key, texts[p.parent.name])) != 1
+                    or text.count(f'<string name="{key}">') != 1):
+                raise PatchError(f"{p.relative_to(tree.root)}: {key} is not the text of music/strings.json")
+    used = set()
+    for p in sorted((tree.root / MUSIC_TREE).rglob("*.java")):
+        used.update(MUSIC_KEY_USE.findall(p.read_text(encoding="utf-8", errors="replace")))
+    if used - set(strings):
+        raise PatchError(f"R.string.{sorted(used - set(strings))[0]}: not in music/strings.json")
+
+
+# --- The Music section's schema ---------------------------------------------------
+# Task 143 of the server repository (ADR 0077, sections 6 and 8). The section has
+# constructors and methods of its own, which no layer of Telegram has:
+# music/pluma_own.tl is the server's file of them (tools/tllayergen/schema), kept
+# here as it is, and TL_plumaMusic.java of the catalog has a class for each line.
+# The edits (lines of the pinned upstream):
+# - TLRPC asks the catalog for the constructors that join its types where its own
+#   switch has none: the media of a message (TLRPC.java 59707), of a request
+#   (30203), the privacy keys (5060, 11038) and the updates (32053-32057). A
+#   message is kept in the database as it was read, so its media are read back
+#   the same way; what an older version kept stays as readable as it was.
+# - tgnet says pluma_music in the params of initConnection. createInitParams
+#   (ConnectionsManager.cpp 3290) is the one place that builds them, for tgnet
+#   (3376) and for the engine Pluma keeps off (ConnectionsManagerEngine.cpp 282),
+#   and every account's network, whatever started the process (a push too), goes
+#   through the one native_init of ConnectionsManager.java. tgnet sends
+#   initConnection once for a version of the app (Request.cpp 80-82), which
+#   versionCode is; self_update() raises it with every build.
+# - The version said is PlumaMusicSchema.CAPABILITY of the catalog; 0, a build that
+#   cannot show the section's media, says nothing.
+# - A message kept as unsupported carries the schema it was unsupported by
+#   (MessagesStorage.java 16422, 16426), and is asked for again once when that is
+#   older than the build's (MessagesController.java 10260). Upstream takes the
+#   layer; the build's stamp also grows with the capability, so the messages the
+#   server hid from the previous build come back after the update. The old value,
+#   the layer alone, reads as a lower stamp: no migration.
+# - The section's media look unsupported in a chat and in the list of chats
+#   until their bubbles come (task 150).
+MUSIC_SCHEMA = MUSIC / "pluma_own.tl"
+MUSIC_SCHEMA_JAVA = f"{MUSIC_TREE}/{MUSIC_PACKAGE}/PlumaMusicSchema.java"
+MUSIC_TL = "org.telegram.pluma.music.TL_plumaMusic"
+MUSIC_STAMP = "org.telegram.pluma.music.PlumaMusicSchema.unsupportedStamp()"
+MUSIC_CAPABILITY = re.compile(r"(?m)^    public static final int CAPABILITY = (\d+);$")
+MUSIC_PARAM = "pluma_music"
+TGNET = "TMessagesProj/jni/tgnet"
+CONNECTIONS_JAVA = f"{JAVA}/tgnet/ConnectionsManager.java"
+MESSAGES_STORAGE = f"{JAVA}/messenger/MessagesStorage.java"
+
+
+def _music_constructor(kind, indent=" " * 12):
+    return (f"{indent}if (result == null) {{\n"
+            f"{indent}    result = {MUSIC_TL}.{kind}FromConstructor(constructor); // pluma: the Music section\n"
+            f"{indent}}}\n")
+
+
+MUSIC_SCHEMA_EDITS = (
+    (TLRPC_JAVA,
+     "            result = TLdeserialize(MessageMedia.class, result, stream, constructor, exception);\n",
+     _music_constructor("messageMedia")
+     + "            result = TLdeserialize(MessageMedia.class, result, stream, constructor, exception);\n"),
+    (TLRPC_JAVA,
+     "            return TLdeserialize(InputMedia.class, fromConstructor(constructor), stream, constructor, exception);\n",
+     "            InputMedia result = fromConstructor(constructor);\n"
+     + _music_constructor("inputMedia")
+     + "            return TLdeserialize(InputMedia.class, result, stream, constructor, exception);\n"),
+    (TLRPC_JAVA,
+     "            return TLdeserialize(PrivacyKey.class, result, stream, constructor, exception);\n",
+     _music_constructor("privacyKey")
+     + "            return TLdeserialize(PrivacyKey.class, result, stream, constructor, exception);\n"),
+    (TLRPC_JAVA,
+     "            return TLdeserialize(InputPrivacyKey.class, result, stream, constructor, exception);\n",
+     _music_constructor("inputPrivacyKey")
+     + "            return TLdeserialize(InputPrivacyKey.class, result, stream, constructor, exception);\n"),
+    (TLRPC_JAVA,
+     "            Update result = fromConstructor(constructor);\n",
+     "            Update result = fromConstructor(constructor);\n" + _music_constructor("update")),
+    (MESSAGES_STORAGE,
+     "            if (message.media.bytes.length == 0) {\n"
+     "                message.media.bytes = Utilities.intToBytes(TLRPC.LAYER);\n",
+     "            if (message.media.bytes.length == 0) {\n"
+     f"                message.media.bytes = Utilities.intToBytes({MUSIC_STAMP}); // pluma\n"),
+    (MESSAGES_STORAGE,
+     "            message.media = new TLRPC.TL_messageMediaUnsupported_old();\n"
+     "            message.media.bytes = Utilities.intToBytes(TLRPC.LAYER);\n",
+     "            message.media = new TLRPC.TL_messageMediaUnsupported_old();\n"
+     f"            message.media.bytes = Utilities.intToBytes({MUSIC_STAMP}); // pluma\n"),
+    (MESSAGES_CONTROLLER,
+     "Utilities.bytesToInt(MessageObject.getMedia(message).bytes) < TLRPC.LAYER)",
+     f"Utilities.bytesToInt(MessageObject.getMedia(message).bytes) < {MUSIC_STAMP})"),
+)
+# How MessageObject tells an unsupported message: its type, its texts and
+# isUnsupported(). (the text, the text instead of it, how many times).
+MUSIC_UNSUPPORTED = (
+    ("getMedia(messageOwner) instanceof TLRPC.TL_messageMediaUnsupported",
+     "org.telegram.pluma.music.PlumaMusicSchema.isUnsupported(getMedia(messageOwner))", 5),
+    ("        } else if (media instanceof TLRPC.TL_messageMediaUnsupported) {\n",
+     "        } else if (org.telegram.pluma.music.PlumaMusicSchema.isUnsupported(media)) {\n", 1),
+)
+MUSIC_PARAMS_BEFORE = "\n    if (currentPerformanceClass != -1) {\n        objectValue = new TL_jsonObjectValue();\n"
+# What the param relies on: one initConnection in tgnet, whose params come from
+# one place, and one native_init, with the app's versionCode as the version.
+MUSIC_INIT_USES = (
+    (CONNECTIONS_CPP, "JSONValue *ConnectionsManager::createInitParams() {\n"),
+    (CONNECTIONS_CPP, "            request->params = std::unique_ptr<JSONValue>(createInitParams());\n"),
+    (CONNECTIONS_JAVA, "        init(SharedConfig.buildVersion(), TLRPC.LAYER, "),
+    (CONNECTIONS_JAVA, "        native_init(currentAccount, "),
+)
+
+
+def music_capability(text):
+    """The version of the capability the catalog declares; 0 is none."""
+    found = MUSIC_CAPABILITY.findall(text)
+    if len(found) != 1:
+        raise PatchError(f"{MUSIC_SCHEMA_JAVA}: {len(found)} definitions of CAPABILITY")
+    version = int(found[0])
+    known = [int(v) for v in re.findall(r"(?m)^// capability: music (\d+)$", MUSIC_SCHEMA.read_text(encoding="utf-8"))]
+    if version > max(known, default=0):
+        raise PatchError(f"{MUSIC_SCHEMA_JAVA}: CAPABILITY {version}, music/pluma_own.tl has {known}")
+    return version
+
+
+def _music_params(version):
+    """The param of initConnection, before the last one of createInitParams."""
+    return ("\n    // pluma: the version of the Music section's schema this build shows, PlumaMusicSchema.CAPABILITY;\n"
+            "    // 0 says nothing, and the server sends none of its constructors.\n"
+            f"    constexpr int32_t plumaMusicCapability = {version};\n"
+            "    if (plumaMusicCapability > 0) {\n"
+            "        objectValue = new TL_jsonObjectValue();\n"
+            "        jsonObject->value.push_back(std::unique_ptr<TL_jsonObjectValue>(objectValue));\n"
+            "        jsonNumber = new TL_jsonNumber();\n"
+            "        jsonNumber->value = plumaMusicCapability;\n"
+            f'        objectValue->key = "{MUSIC_PARAM}";\n'
+            "        objectValue->value = std::unique_ptr<JSONValue>(jsonNumber);\n"
+            "    }\n")
+
+
+def music_schema(tree):
+    version = music_capability(tree.read(MUSIC_SCHEMA_JAVA))
+    for rel, text in MUSIC_INIT_USES:
+        tree.expect(rel, text)
+    for rel, old, new in MUSIC_SCHEMA_EDITS:
+        tree.replace(rel, old, new)
+    for old, new, count in MUSIC_UNSUPPORTED:
+        tree.replace(MESSAGE_OBJECT, old, new, count)
+    tree.replace(CONNECTIONS_CPP, MUSIC_PARAMS_BEFORE, _music_params(version) + MUSIC_PARAMS_BEFORE)
+
+
+def verify_music_schema(tree):
+    for rel, old, new in MUSIC_SCHEMA_EDITS:
+        text = tree.read(rel)
+        if text.count(new) != 1 or text.count(old) != new.count(old):
+            raise PatchError(f"{rel}: the schema of the Music section, {new.strip().splitlines()[-1].strip()!r}, is not there")
+    message = tree.read(MESSAGE_OBJECT)
+    if "TL_messageMediaUnsupported" in message:
+        raise PatchError(f"{MESSAGE_OBJECT}: an unsupported message is not told by PlumaMusicSchema")
+    for old, new, count in MUSIC_UNSUPPORTED:
+        if message.count(new) != count:
+            raise PatchError(f"{MESSAGE_OBJECT}: {message.count(new)} occurrences of {new!r}, expected {count}")
+    # The layer alone is no measure of an unsupported message any more.
+    if "intToBytes(TLRPC.LAYER)" in tree.read(MESSAGES_STORAGE):
+        raise PatchError(f"{MESSAGES_STORAGE}: an unsupported message is kept under the layer alone")
+    for rel, text in MUSIC_INIT_USES:
+        tree.expect(rel, text)
+    # One initConnection, its params from createInitParams, the param there once with
+    # the catalog's version.
+    tgnet = {p.name: p.read_text(encoding="utf-8", errors="replace")
+             for p in sorted((tree.root / TGNET).glob("*.cpp"))}
+    built = sum(text.count("new initConnection()") for text in tgnet.values())
+    if built != 1:
+        raise PatchError(f"{TGNET}: {built} places build initConnection, expected 1")
+    said = {name: text.count(f'"{MUSIC_PARAM}"') for name, text in tgnet.items() if f'"{MUSIC_PARAM}"' in text}
+    params = _music_params(music_capability(tree.read(MUSIC_SCHEMA_JAVA))) + MUSIC_PARAMS_BEFORE
+    if said != {"ConnectionsManager.cpp": 1} or tree.read(CONNECTIONS_CPP).count(params) != 1:
+        raise PatchError(f"{CONNECTIONS_CPP}: initConnection does not say {MUSIC_PARAM} once, "
+                         "as PlumaMusicSchema.CAPABILITY has it")
+
+
+# --- The Music section in the app -------------------------------------------------
+# Tasks 144 and 145 of the server repository (ADR 0077, sections 10 and 11): what the
+# app's own code asks of the catalog, so that the section has a place among the tabs
+# and its tracks play in the app's player. The edits (lines of the pinned upstream):
+# - The switch is pluma_music of the app config (AppGlobalConfig.java 186, a boolean,
+#   false without the server's word), and PlumaMusic.isAvailable is the one that reads
+#   it, with the capability of the build. The section takes the place of News
+#   (MainTabsActivity.java 103-111): Music, Chats, Settings, Profile; the app starts at
+#   Chats, the Contacts tab goes, and the Calls tab with it, as upstream has it with
+#   News (MessagesController.java 22085). Contacts stay in the menu of the list of chats
+#   (DialogsActivity.java 13638). News, if the server shows them, come where Music is not.
+# - The picture of the user in the section opens the Profile tab (openProfileTab).
+# - MediaController plays a track as it plays a message with music. A track has no file
+#   until the server gives it one, so playMessage takes the way of a file that is not
+#   downloaded yet (3757): the player, its notification and the lock screen show that
+#   it waits, and replayPlumaTrack goes on when the file is known. The next track is
+#   asked for ahead where the next file is downloaded (3150). A shuffled queue of the
+#   section starts with the track that plays: upstream puts it last (2768) and goes on
+#   from it, which for a list read from the top is the end.
+# - A file_reference that has expired is renewed by plumaMusic.getTrackFile
+#   (FileRefController.java 555, 1196).
+# - The pictures of tracks are the section's: MessageObject.getArtworkUrl (11782) would
+#   ask a music shop for them by the names of the track, which no track of the section
+#   does (ADR 0077, section 12).
+# - The player's screen (AudioPlayerAlert) shows where the queue is from, offers no menu
+#   of a file, and says that a track is being prepared; so does the strip at the top of
+#   the screens (FragmentContextView).
+# - updatePlumaMusicLibrary and updatePlumaUserListening go to the section.
+MAIN_TABS = f"{JAVA}/ui/MainTabsActivity.java"
+MUSIC_SERVICE = f"{JAVA}/messenger/MusicPlayerService.java"
+FILE_REF_CONTROLLER = f"{JAVA}/messenger/FileRefController.java"
+AUDIO_PLAYER = f"{JAVA}/ui/Components/AudioPlayerAlert.java"
+AUDIO_PLAYER_CELL = f"{JAVA}/ui/Cells/AudioPlayerCell.java"
+CONTEXT_VIEW = f"{JAVA}/ui/Components/FragmentContextView.java"
+RADIAL_PROGRESS = f"{JAVA}/ui/Components/RadialProgress2.java"
+CALL_LOG = f"{JAVA}/ui/CallLogActivity.java"
+_MUSIC = "org.telegram.pluma.music.PlumaMusic"
+_PLAYER = "org.telegram.pluma.music.PlumaMusicPlayer"
+_QUEUE = "org.telegram.pluma.music.PlumaMusicQueue"
+
+MUSIC_PLAYER_METHODS = (
+    "    // pluma: a queue of the Music section, from the track current on.\n"
+    f"    public boolean playPlumaQueue({_QUEUE} queue, MessageObject current) {{\n"
+    "        forceLoopCurrentPlaylist = false;\n"
+    "        playMusicAgain = !playlist.isEmpty();\n"
+    "        clearPlaylist();\n"
+    "        currentSavedMusicList = queue;\n"
+    "        playlist.addAll(queue.list);\n"
+    "        currentPlaylistNum = playlist.indexOf(current);\n"
+    "        if (SharedConfig.shuffleMusic) {\n"
+    "            buildShuffledPlayList();\n"
+    "        }\n"
+    "        return playMessage(current);\n"
+    "    }\n"
+    "\n"
+    "    // pluma: the current track of the Music section has its file, the first one or a new one: it\n"
+    "    // plays from where it is, and stays paused if it was.\n"
+    "    public void replayPlumaTrack(MessageObject track) {\n"
+    "        if (playingMessageObject != track) {\n"
+    "            return;\n"
+    "        }\n"
+    "        final boolean paused = isPaused && !downloadingCurrentMessage;\n"
+    "        final float progress = track.audioProgress;\n"
+    "        if (audioPlayer != null) {\n"
+    "            cleanupPlayer(false, false);\n"
+    "            if (progress > 0) {\n"
+    "                track.forceSeekTo = progress;\n"
+    "            }\n"
+    "        }\n"
+    "        playMusicAgain = true;\n"
+    "        playMessage(track);\n"
+    "        if (paused) {\n"
+    "            pauseMessage(track, false);\n"
+    "        }\n"
+    "    }\n"
+    "\n")
+
+# (the file, the text, the text instead of it).
+MUSIC_APP_EDITS = (
+    # The switch.
+    (APP_GLOBAL_CONFIG,
+     '    public final ConfigString newsFeed = ',
+     '    /** pluma: the Music section; PlumaMusic.isAvailable reads it. */\n'
+     '    public final ConfigBoolean plumaMusic = ConfigBoolean.builder().name("pluma_music").ifAbsent(AbsentPolicy.RESET_TO_DEFAULT).build(registry);\n'
+     '    public final ConfigString newsFeed = '),
+    (MESSAGES_CONTROLLER,
+     "        return getUserConfig().showCallsTab && !newsFeedAllowed();\n",
+     f"        return getUserConfig().showCallsTab && !newsFeedAllowed() && !{_MUSIC}.isAvailable(currentAccount); // pluma\n"),
+    (CALL_LOG,
+     "if (!getUserConfig().showCallsTab && !getMessagesController().newsFeedAllowed()) {",
+     f"if (!getUserConfig().showCallsTab && !getMessagesController().newsFeedAllowed() && !{_MUSIC}.isAvailable(currentAccount)) {{"),
+    # The tabs.
+    (MAIN_TABS,
+     "    private static final int INDEX_PROFILE = 5;\n",
+     "    private static final int INDEX_PROFILE = 5;\n"
+     "    private static final int INDEX_MUSIC = 6; // pluma: the Music section, where News is\n"),
+    (MAIN_TABS,
+     "TABS_ORDER = {INDEX_NEWS, INDEX_CHATS,",
+     "TABS_ORDER = {INDEX_MUSIC, INDEX_NEWS, INDEX_CHATS,"),
+    (MAIN_TABS,
+     "            case INDEX_NEWS:\n            case INDEX_CONTACTS: return positionNewsOrContacts();\n",
+     "            case INDEX_MUSIC:\n            case INDEX_NEWS:\n            case INDEX_CONTACTS: return positionNewsOrContacts();\n"),
+    (MAIN_TABS,
+     "    private boolean newsTabShown, callsTabShown;\n",
+     "    private boolean newsTabShown, callsTabShown;\n"
+     "    // pluma: the page of News (newsTabShown says there is one) is the Music section\n"
+     "    private boolean musicTabShown;\n"),
+    (MAIN_TABS,
+     "        newsTabShown = getMessagesController().newsFeedAllowed();\n",
+     f"        musicTabShown = {_MUSIC}.isAvailable(currentAccount);\n"
+     "        newsTabShown = musicTabShown || getMessagesController().newsFeedAllowed();\n"),
+    (MAIN_TABS,
+     "        tabs = new GlassTabView[INDEX_PROFILE + 1];\n",
+     "        tabs = new GlassTabView[INDEX_MUSIC + 1];\n"
+     "        tabs[INDEX_MUSIC] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.MUSIC, R.string.PlumaMusic); // pluma\n"),
+    (MAIN_TABS,
+     "        if (getContext() == null || getParentActivity() == null || !newsTabShown) return false;\n",
+     "        if (getContext() == null || getParentActivity() == null || !newsTabShown || musicTabShown) return false;\n"),
+    (MAIN_TABS,
+     "            if (newsTabShown) {\n                return new NewsActivity();\n",
+     "            if (musicTabShown) {\n"
+     f"                return {_MUSIC}.createScreen(); // pluma\n"
+     "            }\n"
+     "            if (newsTabShown) {\n                return new NewsActivity();\n"),
+    (MAIN_TABS,
+     "        final boolean news = getMessagesController().newsFeedAllowed();\n"
+     "        final boolean calls = getMessagesController().callsTabShown();\n"
+     "        final boolean newsChanged = news != newsTabShown, callsChanged = calls != callsTabShown;\n"
+     "        if (!newsChanged && !callsChanged) {\n",
+     f"        final boolean music = {_MUSIC}.isAvailable(currentAccount);\n"
+     "        final boolean news = music || getMessagesController().newsFeedAllowed();\n"
+     "        final boolean calls = getMessagesController().callsTabShown();\n"
+     "        final boolean newsChanged = news != newsTabShown, callsChanged = calls != callsTabShown;\n"
+     "        final boolean musicChanged = !newsChanged && music != musicTabShown; // pluma: News give way to Music, or it to them\n"
+     "        if (!newsChanged && !callsChanged && !musicChanged) {\n"),
+    (MAIN_TABS,
+     "        newsTabShown = news;\n        callsTabShown = calls;\n",
+     "        newsTabShown = news;\n        callsTabShown = calls;\n"
+     "        musicTabShown = music;\n"
+     "        if (musicChanged) replaceFragmentAtPosition[positionNewsOrContacts()] = true;\n"),
+    (MAIN_TABS,
+     "            tabsView.setViewVisible(tabs[INDEX_NEWS], newsTabShown, animated);\n",
+     "            tabsView.setViewVisible(tabs[INDEX_MUSIC], musicTabShown, animated);\n"
+     "            tabsView.setViewVisible(tabs[INDEX_NEWS], newsTabShown && !musicTabShown, animated);\n"),
+    (MAIN_TABS,
+     "    public DialogsActivity getDialogsActivity() {\n",
+     "    // pluma: the picture of the user in the Music section leads to their profile, as a tap on its tab\n"
+     "    public void openProfileTab() {\n"
+     "        if (viewPager == null || tabsView == null || viewPager.isManualScrolling() || viewPager.isTouch()) {\n"
+     "            return;\n"
+     "        }\n"
+     "        selectTab(POSITION_PROFILE, true);\n"
+     "        viewPager.scrollToPosition(POSITION_PROFILE);\n"
+     "    }\n"
+     "\n"
+     "    public DialogsActivity getDialogsActivity() {\n"),
+    # The player.
+    (MEDIA_CONTROLLER,
+     "    public boolean setPlaylist(ArrayList<MessageObject> messageObjects, MessageObject current, long mergeDialogId, PlaylistGlobalSearchParams globalSearchParams) {\n",
+     MUSIC_PLAYER_METHODS +
+     "    public boolean setPlaylist(ArrayList<MessageObject> messageObjects, MessageObject current, long mergeDialogId, PlaylistGlobalSearchParams globalSearchParams) {\n"),
+    (MEDIA_CONTROLLER,
+     "        if (cacheFile != file && !(exists = cacheFile.exists()) && !canStream) {\n"
+     "            FileLoader.getInstance(messageObject.currentAccount).loadFile(messageObject.getDocument(), messageObject, FileLoader.PRIORITY_LOW, messageObject.shouldEncryptPhotoOrVideo() ? 2 : 0);\n"
+     "            downloadingCurrentMessage = true;\n",
+     f"        final boolean plumaWaits = {_PLAYER}.prepare(messageObject); // pluma: a track without a file yet\n"
+     "        if (plumaWaits || cacheFile != file && !(exists = cacheFile.exists()) && !canStream) {\n"
+     "            if (!plumaWaits) FileLoader.getInstance(messageObject.currentAccount).loadFile(messageObject.getDocument(), messageObject, FileLoader.PRIORITY_LOW, messageObject.shouldEncryptPhotoOrVideo() ? 2 : 0);\n"
+     "            downloadingCurrentMessage = true;\n"),
+    (MEDIA_CONTROLLER,
+     "    private void checkIsNextMusicFileDownloaded(int currentAccount) {\n"
+     "        if (!DownloadController.getInstance(currentAccount).canDownloadNextTrack()) {\n",
+     "    private void checkIsNextMusicFileDownloaded(int currentAccount) {\n"
+     "        final boolean canDownload = DownloadController.getInstance(currentAccount).canDownloadNextTrack();\n"
+     f"        if (!canDownload && !(currentSavedMusicList instanceof {_QUEUE})) {{ // pluma: a track of the section is asked for ahead anyway\n"),
+    (MEDIA_CONTROLLER,
+     "        MessageObject nextAudio = currentPlayList.get(nextIndex);\n",
+     "        MessageObject nextAudio = currentPlayList.get(nextIndex);\n"
+     f"        if ({_PLAYER}.prefetch(nextAudio, canDownload)) {{ // pluma\n"
+     "            return;\n"
+     "        }\n"),
+    (MEDIA_CONTROLLER,
+     "        ArrayList<MessageObject> all = new ArrayList<>(playlist);\n        shuffledPlaylist.clear();\n",
+     f"        if (currentSavedMusicList instanceof {_QUEUE} && isPlaylistOrderReversed()) {{ // pluma: from the current track on\n"
+     "            final int at = playlist.contains(playingMessageObject) ? playlist.indexOf(playingMessageObject) : Math.max(0, Math.min(currentPlaylistNum, playlist.size() - 1));\n"
+     f"            (({_QUEUE}) currentSavedMusicList).shuffle(playlist, playlist.get(at), shuffledPlaylist);\n"
+     "            currentPlaylistNum = 0;\n"
+     "            return;\n"
+     "        }\n"
+     "        ArrayList<MessageObject> all = new ArrayList<>(playlist);\n        shuffledPlaylist.clear();\n"),
+    (MEDIA_CONTROLLER,
+     "                if (messageObject != null && messageObject.isMusic() && messageObject.getDocument() != null && !DialogObject.isEncryptedDialog(messageObject.getDialogId())) {\n",
+     f"                if (messageObject != null && messageObject.isMusic() && messageObject.getDocument() != null && !DialogObject.isEncryptedDialog(messageObject.getDialogId()) && !{_PLAYER}.isTrack(messageObject)) {{\n"),
+    (FILE_REF_CONTROLLER,
+     "        } else if (parentObject instanceof MessageObject) {\n"
+     "            MessageObject messageObject = (MessageObject) parentObject;\n"
+     "            long channelId = messageObject.getChannelId();\n"
+     "            TLRPC.InputPeer richMessagePeer",
+     f"        }} else if ({_PLAYER}.requestReference(parentObject, (response, error) -> onRequestComplete(locationKey, parentKey, response, error, true, false))) {{\n"
+     "            // pluma: a track of the Music section, asked for by plumaMusic.getTrackFile\n"
+     "        } else if (parentObject instanceof MessageObject) {\n"
+     "            MessageObject messageObject = (MessageObject) parentObject;\n"
+     "            long channelId = messageObject.getChannelId();\n"
+     "            TLRPC.InputPeer richMessagePeer"),
+    (FILE_REF_CONTROLLER,
+     "            } else if (response instanceof TLRPC.TL_help_premiumPromo) {\n"
+     "                TLRPC.TL_help_premiumPromo premiumPromo = (TLRPC.TL_help_premiumPromo) response;\n"
+     "                for (TLRPC.Document document : premiumPromo.videos) {\n"
+     "                    result = getFileReference(document, null, requester.location, needReplacement, locationReplacement);\n",
+     "            } else if (response instanceof TLRPC.Document) { // pluma: the file of a track\n"
+     "                result = getFileReference((TLRPC.Document) response, null, requester.location, needReplacement, locationReplacement);\n"
+     "            } else if (response instanceof TLRPC.TL_help_premiumPromo) {\n"
+     "                TLRPC.TL_help_premiumPromo premiumPromo = (TLRPC.TL_help_premiumPromo) response;\n"
+     "                for (TLRPC.Document document : premiumPromo.videos) {\n"
+     "                    result = getFileReference(document, null, requester.location, needReplacement, locationReplacement);\n"),
+    # The pictures.
+    (MESSAGE_OBJECT,
+     "    public String getArtworkUrl(boolean small) {\n",
+     "    public String getArtworkUrl(boolean small) {\n"
+     f"        if ({_PLAYER}.isTrack(this)) {{\n"
+     "            return null; // pluma: its picture is the server's\n"
+     "        }\n"),
+    (MUSIC_SERVICE,
+     "                loadingFilePath = FileLoader.getInstance(UserConfig.selectedAccount).getPathToAttach(messageObject.getDocument()).getAbsolutePath();\n"
+     "            }\n",
+     "                loadingFilePath = FileLoader.getInstance(UserConfig.selectedAccount).getPathToAttach(messageObject.getDocument()).getAbsolutePath();\n"
+     "            }\n"
+     f"            if ({_PLAYER}.coverName(messageObject) != null) {{ // pluma: the picture of the track\n"
+     f"                final File cover = {_PLAYER}.coverFile(messageObject);\n"
+     "                if (cover != null) {\n"
+     "                    fullAlbumArt = ImageLoader.loadBitmap(cover.getAbsolutePath(), null, 600, 600, false);\n"
+     "                    albumArt = ImageLoader.loadBitmap(cover.getAbsolutePath(), null, 100, 100, false);\n"
+     "                } else {\n"
+     f"                    loadingFilePath = {_PLAYER}.coverName(messageObject);\n"
+     "                }\n"
+     "            }\n"),
+    (AUDIO_PLAYER,
+     "    private ImageLocation getArtworkThumbImageLocation(MessageObject messageObject) {\n",
+     "    private ImageLocation getArtworkThumbImageLocation(MessageObject messageObject) {\n"
+     f"        if ({_PLAYER}.isTrack(messageObject)) {{ // pluma\n"
+     f"            return {_PLAYER}.cover(messageObject, 640);\n"
+     "        }\n"),
+    (AUDIO_PLAYER_CELL,
+     "        final TLRPC.Document document = messageObject.getDocument();\n"
+     "        final TLRPC.PhotoSize thumb = document != null ? FileLoader.getClosestPhotoSizeWithSize(document.thumbs, 90) : null;\n"
+     "        if (thumb instanceof",
+     "        final TLRPC.Document document = messageObject.getDocument();\n"
+     "        final TLRPC.PhotoSize thumb = document != null ? FileLoader.getClosestPhotoSizeWithSize(document.thumbs, 90) : null;\n"
+     f"        if ({_PLAYER}.isTrack(messageObject)) {{ // pluma\n"
+     f"            radialProgress.setImageOverlay({_PLAYER}.cover(messageObject, 160), messageObject);\n"
+     "        } else if (thumb instanceof"),
+    (RADIAL_PROGRESS,
+     "    public void setImageOverlay(String url) {\n",
+     "    public void setImageOverlay(ImageLocation location, Object parentObject) { // pluma: the picture of a track of the Music section\n"
+     '        overlayImageView.setImage(location, location == null ? null : String.format(Locale.US, "%d_%d", circleRadius * 2, circleRadius * 2), null, null, parentObject, 1);\n'
+     "    }\n"
+     "\n"
+     "    public void setImageOverlay(String url) {\n"),
+    # The button of a separate download asks for a file by a document a track may not have yet.
+    (AUDIO_PLAYER_CELL,
+     "            hasMiniProgress = fileExists ? 1 : 2;\n",
+     f"            hasMiniProgress = fileExists || {_PLAYER}.isTrack(currentMessageObject) ? 1 : 2; // pluma\n"),
+    # The player's screens.
+    (AUDIO_PLAYER,
+     "        actionBar.setTitle(LocaleController.getString(R.string.AttachMusic));\n"
+     "        if (savedMusicList != null) {\n",
+     "        actionBar.setTitle(LocaleController.getString(R.string.AttachMusic));\n"
+     f"        if (savedMusicList instanceof {_QUEUE}) {{ // pluma\n"
+     f"            actionBar.setTitle((({_QUEUE}) savedMusicList).getTitle());\n"
+     "        } else if (savedMusicList != null) {\n"),
+    (AUDIO_PLAYER,
+     "            if (messageObject.eventId != 0 || messageObject.getId() <= -2000000000) {\n",
+     f"            if (messageObject.eventId != 0 || messageObject.getId() <= -2000000000 || {_PLAYER}.isTrack(messageObject)) {{ // pluma\n"),
+    (AUDIO_PLAYER,
+     "            String author = messageObject.getMusicAuthor();\n",
+     f"            String author = {_PLAYER}.line(messageObject, messageObject.getMusicAuthor()); // pluma\n"),
+    (CONTEXT_VIEW,
+     "            if (lastMessageObject != messageObject || prevStyle != STYLE_AUDIO_PLAYER) {\n"
+     "                lastMessageObject = messageObject;\n",
+     f"            final boolean plumaWaits = {_PLAYER}.isWaiting(messageObject);\n"
+     "            if (lastMessageObject != messageObject || prevStyle != STYLE_AUDIO_PLAYER || lastPlumaWaits != plumaWaits) {\n"
+     "                lastPlumaWaits = plumaWaits;\n"
+     "                lastMessageObject = messageObject;\n"),
+    (CONTEXT_VIEW,
+     '                    stringBuilder = new SpannableStringBuilder(String.format("%s - %s", messageObject.getMusicAuthor(), messageObject.getMusicTitle()));\n',
+     f'                    stringBuilder = new SpannableStringBuilder(String.format("%s - %s", messageObject.getMusicAuthor(), {_PLAYER}.line(messageObject, messageObject.getMusicTitle()))); // pluma\n'),
+    (CONTEXT_VIEW,
+     "    private void checkPlayer(boolean create) {\n",
+     "    private boolean lastPlumaWaits; // pluma: a track of the Music section waited for its file\n"
+     "\n"
+     "    private void checkPlayer(boolean create) {\n"),
+    # The library changed on another device.
+    (MESSAGES_CONTROLLER,
+     "                    } else if (baseUpdate instanceof TL_update.TL_updateSavedGifs) {\n",
+     f"                    }} else if (baseUpdate instanceof {MUSIC_TL}.TL_updatePlumaMusicLibrary || baseUpdate instanceof {MUSIC_TL}.TL_updatePlumaUserListening) {{\n"
+     f"                        {_MUSIC}.onUpdate(currentAccount, baseUpdate); // pluma\n"
+     "                    } else if (baseUpdate instanceof TL_update.TL_updateSavedGifs) {\n"),
+)
+# --- Music in the chats -------------------------------------------------------------
+# Tasks 149 to 155: a track, an album and a playlist in a message, the window of sharing
+# with a timecode, the sheet of the paperclip, what others listen to, the player's own
+# screen, the music kept on the device and clips. The app takes a track of a message as a
+# music file and an album or a playlist as the card of a link (TL_plumaMusic.java), so its
+# lists, its search, the queue of a chat and the notifications know them; the edits are
+# where they are neither:
+# - MediaController: a track kept on the device plays from there; what plays can be put
+#   aside while a timecode is chosen (PlumaPlayback) and comes back at its place; the
+#   screen of the player moves the tracks of the queue.
+# - ChatMessageCell, ChatMessageAudio: the line of a track, which nobody moves
+#   (PlumaMusicBubble), its picture and its button; the card with its button.
+# - SendMessagesHelper sends the section's media as they are (type 1, a place on the map,
+#   is the one that sends a media without a file) and forwards a track with a timecode.
+# - ShareAlert: the line of the timecode where upstream has "Start at" of a video.
+# - ChatActivity: no saving of the file of a track, the section's own lines in the menu.
+CHAT_MESSAGE_CELL = f"{JAVA}/ui/Cells/ChatMessageCell.java"
+SHARED_AUDIO = f"{JAVA}/ui/Cells/SharedAudioCell.java"
+SHARE_ALERT = f"{JAVA}/ui/Components/ShareAlert.java"
+NOTIFICATIONS_CONTROLLER = f"{JAVA}/messenger/NotificationsController.java"
+CONTACTS_CONTROLLER = f"{JAVA}/messenger/ContactsController.java"
+PRIVACY_SETTINGS = f"{JAVA}/ui/PrivacySettingsActivity.java"
+PRIVACY_CONTROL = f"{JAVA}/ui/PrivacyControlActivity.java"
+DATA_SETTINGS = f"{JAVA}/ui/DataSettingsActivity.java"
+CHAT_AVATAR = f"{JAVA}/ui/Components/ChatAvatarContainer.java"
+DIALOG_CELL = f"{JAVA}/ui/Cells/DialogCell.java"
+CHAT_ATTACH = f"{JAVA}/ui/Components/ChatAttachAlert.java"
+CHAT_AUDIO = f"{JAVA}/ui/Cells/ChatMessageAudio.java"
+CHAT_ACCESSIBILITY = f"{JAVA}/ui/Cells/ChatMessageAccessibilityNodeProvider.java"
+_MEDIA = "org.telegram.pluma.music.PlumaMusicMedia"
+_BUBBLE = "org.telegram.pluma.music.PlumaMusicBubble"
+_SHARE = "org.telegram.pluma.music.PlumaMusicShare"
+_CHAT = "org.telegram.pluma.music.PlumaMusicChat"
+_LISTENING = "org.telegram.pluma.music.PlumaMusicListening"
+_DOWNLOADS = "org.telegram.pluma.music.PlumaMusicDownloadsActivity"
+_ATTACH = "org.telegram.pluma.music.PlumaMusicAttach"
+_SHEET = "org.telegram.pluma.music.PlumaMusicPlayerSheet"
+
+MUSIC_PLAYBACK_METHODS = (
+    "    // pluma: what plays, put aside while the timecode of another track is chosen.\n"
+    "    public static final class PlumaPlayback {\n"
+    "        public MessageObject message;\n"
+    "        public float progress;\n"
+    "        public boolean paused;\n"
+    "        private final ArrayList<MessageObject> playlist = new ArrayList<>(), shuffled = new ArrayList<>();\n"
+    "        private int num, classGuid;\n"
+    "        private boolean loop;\n"
+    "        private long mergeDialogId, topicId;\n"
+    "        private final boolean[] endReached = new boolean[2];\n"
+    "        private final int[] maxId = new int[2];\n"
+    "        private PlaylistGlobalSearchParams params;\n"
+    "        private MessagesController.SavedMusicList list;\n"
+    "    }\n"
+    "\n"
+    "    public PlumaPlayback savePlumaPlayback() {\n"
+    "        if (playingMessageObject == null) {\n"
+    "            return null;\n"
+    "        }\n"
+    "        final PlumaPlayback saved = new PlumaPlayback();\n"
+    "        saved.message = playingMessageObject;\n"
+    "        saved.progress = playingMessageObject.audioProgress;\n"
+    "        saved.paused = isPaused;\n"
+    "        saved.playlist.addAll(playlist);\n"
+    "        saved.shuffled.addAll(shuffledPlaylist);\n"
+    "        saved.num = currentPlaylistNum;\n"
+    "        saved.classGuid = playlistClassGuid;\n"
+    "        saved.loop = forceLoopCurrentPlaylist;\n"
+    "        saved.mergeDialogId = playlistMergeDialogId;\n"
+    "        saved.topicId = playlistTopicId;\n"
+    "        System.arraycopy(playlistEndReached, 0, saved.endReached, 0, 2);\n"
+    "        System.arraycopy(playlistMaxId, 0, saved.maxId, 0, 2);\n"
+    "        saved.params = playlistGlobalSearchParams;\n"
+    "        saved.list = currentSavedMusicList;\n"
+    "        return saved;\n"
+    "    }\n"
+    "\n"
+    "    public void restorePlumaPlayback(PlumaPlayback saved) {\n"
+    "        playMusicAgain = !playlist.isEmpty();\n"
+    "        clearPlaylist();\n"
+    "        playlist.addAll(saved.playlist);\n"
+    "        for (MessageObject message : playlist) {\n"
+    "            playlistMap.put(message.getId(), message);\n"
+    "        }\n"
+    "        shuffledPlaylist.addAll(saved.shuffled);\n"
+    "        currentPlaylistNum = saved.num;\n"
+    "        playlistClassGuid = saved.classGuid;\n"
+    "        forceLoopCurrentPlaylist = saved.loop;\n"
+    "        playlistMergeDialogId = saved.mergeDialogId;\n"
+    "        playlistTopicId = saved.topicId;\n"
+    "        System.arraycopy(saved.endReached, 0, playlistEndReached, 0, 2);\n"
+    "        System.arraycopy(saved.maxId, 0, playlistMaxId, 0, 2);\n"
+    "        playlistGlobalSearchParams = saved.params;\n"
+    "        currentSavedMusicList = saved.list;\n"
+    "        saved.message.forceSeekTo = saved.progress;\n"
+    "        playMessage(saved.message);\n"
+    "        if (saved.paused) {\n"
+    "            pauseMessage(saved.message, false);\n"
+    "        }\n"
+    "    }\n"
+    "\n"
+    "    // pluma: the tracks as they are to play, and the place of the one that plays among them.\n"
+    "    public ArrayList<MessageObject> getPlumaOrder() {\n"
+    "        return SharedConfig.shuffleMusic ? shuffledPlaylist : playlist;\n"
+    "    }\n"
+    "\n"
+    "    public int getPlumaPlace() {\n"
+    "        return currentPlaylistNum;\n"
+    "    }\n"
+    "\n"
+    "    // pluma: a track of that order plays now.\n"
+    "    public void playPlumaPlace(int place) {\n"
+    "        final ArrayList<MessageObject> order = getPlumaOrder();\n"
+    "        if (place < 0 || place >= order.size()) {\n"
+    "            return;\n"
+    "        }\n"
+    "        currentPlaylistNum = place;\n"
+    "        playMusicAgain = true;\n"
+    "        if (playingMessageObject != null && !isSamePlayingMessage(order.get(place))) {\n"
+    "            playingMessageObject.resetPlayingProgress();\n"
+    "        }\n"
+    "        playMessage(order.get(place));\n"
+    "    }\n"
+    "\n"
+    "    // pluma: whether the next track is the one after this in that order, not the one before.\n"
+    "    public boolean isPlumaOrderForward() {\n"
+    "        return isPlaylistOrderReversed();\n"
+    "    }\n"
+    "\n"
+    "    // pluma: the screen of the player has moved or taken out tracks of the order.\n"
+    "    public void setPlumaOrder(ArrayList<MessageObject> order) {\n"
+    "        final ArrayList<MessageObject> now = getPlumaOrder();\n"
+    "        if (now != playlist) {\n"
+    "            playlist.retainAll(order);\n"
+    "        }\n"
+    "        now.clear();\n"
+    "        now.addAll(order);\n"
+    "        currentPlaylistNum = Math.max(0, now.indexOf(playingMessageObject));\n"
+    "    }\n"
+    "\n")
+
+MUSIC_CHAT_EDITS = (
+    # The player.
+    (MEDIA_CONTROLLER,
+     "    public void loadMoreMusic() {\n",
+     MUSIC_PLAYBACK_METHODS +
+     "    public void loadMoreMusic() {\n"),
+    (MEDIA_CONTROLLER,
+     "        final File cacheFile = file != null ? file : FileLoader.getInstance(messageObject.currentAccount).getPathToMessage(messageObject.messageOwner);\n"
+     "        boolean canStream = ",
+     f"        final File plumaFile = {_PLAYER}.localFile(messageObject); // pluma: a track kept on the device\n"
+     "        if (plumaFile != null && plumaFile.exists()) {\n"
+     "            file = plumaFile;\n"
+     "            exists = true;\n"
+     "        }\n"
+     "        final File cacheFile = file != null ? file : FileLoader.getInstance(messageObject.currentAccount).getPathToMessage(messageObject.messageOwner);\n"
+     "        boolean canStream = "),
+    (MEDIA_CONTROLLER,
+     "        if (offline) {\n"
+     "            while (currentPlaylistNum < playlist.size() && currentPlaylistNum >= 0) {\n"
+     "                MessageObject audio = playlist.get(currentPlaylistNum);\n"
+     "                if (audio != null && audio.mediaExists) {\n",
+     "        if (offline) {\n"
+     "            while (currentPlaylistNum < playlist.size() && currentPlaylistNum >= 0) {\n"
+     "                MessageObject audio = playlist.get(currentPlaylistNum);\n"
+     f"                if (audio != null && (audio.mediaExists || {_PLAYER}.localFile(audio) != null)) {{ // pluma\n"),
+    (MEDIA_CONTROLLER,
+     "                    MessageObject audio = playlist.get(currentPlaylistNum);\n"
+     "                    if (audio != null && audio.mediaExists) {\n",
+     "                    MessageObject audio = playlist.get(currentPlaylistNum);\n"
+     f"                    if (audio != null && (audio.mediaExists || {_PLAYER}.localFile(audio) != null)) {{ // pluma\n"),
+    # The message.
+    (MESSAGE_OBJECT,
+     "    public CharSequence messageTextForReply;\n",
+     "    public CharSequence messageTextForReply;\n"
+     "    public Object plumaMusic; // pluma: the file of a track of the Music section (PlumaMusicFile)\n"),
+    (MESSAGE_OBJECT,
+     '        if (messageText == null) {\n            messageText = "";\n        }\n\n        isEmbedVideoCached = null;\n',
+     f"        if ({_MEDIA}.isBareCard(this) && !isRestrictedMessage) {{\n"
+     f"            messageText = {_MEDIA}.line(this); // pluma: for the lists, the bubble shows the card alone\n"
+     "        }\n"
+     '        if (messageText == null) {\n            messageText = "";\n        }\n\n        isEmbedVideoCached = null;\n'),
+    (MESSAGE_OBJECT,
+     "messageOwner.peer_id == null || TextUtils.isEmpty(messageText) && !isBotPendingDraft) {\n            return;\n",
+     f"messageOwner.peer_id == null || TextUtils.isEmpty(messageText) && !isBotPendingDraft || {_MEDIA}.isBareCard(this)) {{ // pluma\n            return;\n"),
+    # The bubble of a track.
+    (CHAT_MESSAGE_CELL,
+     "                if (!seekBar.isDragging()) {\n"
+     "                    seekBar.setProgress(currentMessageObject.audioProgress);\n"
+     "                    seekBar.setBufferedProgress(currentMessageObject.bufferedProgress);\n"
+     "                }\n"
+     "                seekBar.updateTimestamps(currentMessageObject, null);\n",
+     "                if (!seekBar.isDragging()) {\n"
+     f"                    seekBar.setProgress({_BUBBLE}.progress(currentMessageObject)); // pluma: a track not playing stands at its timecode\n"
+     "                    seekBar.setBufferedProgress(currentMessageObject.bufferedProgress);\n"
+     "                }\n"
+     "                seekBar.updateTimestamps(currentMessageObject, null);\n"),
+    (CHAT_MESSAGE_CELL,
+     "                if (MediaController.getInstance().isPlayingMessage(currentMessageObject)) {\n"
+     "                    currentProgress = currentMessageObject.audioProgressSec;\n"
+     "                }\n"
+     "                if (lastTime != currentProgress) {\n"
+     "                    lastTime = currentProgress;\n"
+     "                    String timeString = AndroidUtilities.formatShortDuration(currentProgress, (int) duration);\n",
+     f"                currentProgress = {_BUBBLE}.second(currentMessageObject, currentMessageObject.audioProgressSec); // pluma\n"
+     "                if (lastTime != currentProgress) {\n"
+     "                    lastTime = currentProgress;\n"
+     f"                    String timeString = {_BUBBLE}.time(currentMessageObject, currentProgress, (int) duration); // pluma\n"),
+    (CHAT_MESSAGE_CELL,
+     "        int x = (int) getEventX(event);\n        int y = (int) getEventY(event);\n        boolean result;\n        if (useSeekBarWaveform) {\n",
+     "        int x = (int) getEventX(event);\n        int y = (int) getEventY(event);\n        boolean result;\n"
+     f"        final boolean plumaTrack = {_MEDIA}.isTrack(currentMessageObject); // pluma: nobody moves the line of a track, and a tap on it plays nothing\n"
+     "        if (plumaTrack && buttonPressed == 0 && ensureAudio().toSeekBarProgress > 0 && x >= seekBarX && y >= seekBarY + dp(4) && y <= seekBarY + dp(26)) {\n"
+     "            return false;\n"
+     "        }\n"
+     "        if (useSeekBarWaveform) {\n"),
+    (CHAT_MESSAGE_CELL,
+     "            if (MediaController.getInstance().isPlayingMessage(currentMessageObject) || currentMessageObject != null && documentAttachType == DOCUMENT_ATTACH_TYPE_ROUND && currentMessageObject.isVoiceTranscriptionOpen()) {\n",
+     "            if (!plumaTrack && (MediaController.getInstance().isPlayingMessage(currentMessageObject) || currentMessageObject != null && documentAttachType == DOCUMENT_ATTACH_TYPE_ROUND && currentMessageObject.isVoiceTranscriptionOpen())) {\n"),
+    (CHAT_MESSAGE_CELL,
+     "            if (documentAttachType == DOCUMENT_ATTACH_TYPE_MUSIC) {\n                if (MessageObject.isDocumentHasThumb(documentAttach)) {\n",
+     "            if (documentAttachType == DOCUMENT_ATTACH_TYPE_MUSIC) {\n"
+     f"                if ({_MEDIA}.isTrack(messageObject)) {{\n"
+     f"                    radialProgress.setImageOverlay({_PLAYER}.cover(messageObject, 160), messageObject); // pluma\n"
+     "                } else if (MessageObject.isDocumentHasThumb(documentAttach)) {\n"),
+    (CHAT_MESSAGE_CELL,
+     "            hasMiniProgress = fileExists ? 1 : 2;\n            fileExists = true;\n        }\n        if (currentMessageObject.isSendError() ||",
+     f"            hasMiniProgress = fileExists || {_MEDIA}.isTrack(currentMessageObject) ? 1 : 2; // pluma: a track is not downloaded from here\n"
+     "            fileExists = true;\n        }\n        if (currentMessageObject.isSendError() ||"),
+    (CHAT_MESSAGE_CELL,
+     "            if (currentMessageObject.isOut() && (currentMessageObject.isSending() && !currentMessageObject.isForwarded() || currentMessageObject.isEditing() && currentMessageObject.isEditingMedia()) || currentMessageObject.isSendError() && fromBot) {\n"
+     "                if (!TextUtils.isEmpty(currentMessageObject.messageOwner.attachPath)) {\n",
+     f"            if ({_BUBBLE}.isWaiting(currentMessageObject)) {{ // pluma: the server prepares the track\n"
+     "                buttonState = 4;\n"
+     "                miniButtonState = -1;\n"
+     "                radialProgress.setIcon(getIconForCurrentState(), ifSame, animated);\n"
+     "                radialProgress.setMiniIcon(MediaActionDrawable.ICON_NONE, ifSame, animated);\n"
+     "                radialProgress.setProgress(0, false);\n"
+     f"            }} else if (!{_MEDIA}.isTrack(currentMessageObject) && currentMessageObject.isOut() && (currentMessageObject.isSending() && !currentMessageObject.isForwarded() || currentMessageObject.isEditing() && currentMessageObject.isEditingMedia()) || currentMessageObject.isSendError() && fromBot) {{\n"
+     "                if (!TextUtils.isEmpty(currentMessageObject.messageOwner.attachPath)) {\n"),
+    (CHAT_MESSAGE_CELL,
+     "currentMessageObject.isVoiceTranscriptionOpen() && currentMessageObject.mediaExists) {\n"
+     "                if (miniButtonState == 0) {\n"
+     "                    FileLoader.getInstance(currentAccount).loadFile(documentAttach, currentMessageObject, FileLoader.PRIORITY_NORMAL_UP, 0);\n"
+     "                    currentMessageObject.loadingCancelled = false;\n"
+     "                }\n"
+     "                if (delegate.needPlayMessage(this, currentMessageObject, false)) {\n"
+     "                    if (hasMiniProgress == 2 && miniButtonState != 1) {\n"
+     "                        miniButtonState = 1;\n"
+     "                        radialProgress.setProgress(0, false);\n"
+     "                        radialProgress.setMiniIcon(getMiniIconForCurrentState(), false, true);\n"
+     "                    }\n"
+     "                    updatePlayingMessageProgress();\n",
+     "currentMessageObject.isVoiceTranscriptionOpen() && currentMessageObject.mediaExists) {\n"
+     "                if (miniButtonState == 0) {\n"
+     "                    FileLoader.getInstance(currentAccount).loadFile(documentAttach, currentMessageObject, FileLoader.PRIORITY_NORMAL_UP, 0);\n"
+     "                    currentMessageObject.loadingCancelled = false;\n"
+     "                }\n"
+     f"                {_PLAYER}.startFromTimecode(currentMessageObject); // pluma\n"
+     "                if (delegate.needPlayMessage(this, currentMessageObject, false)) {\n"
+     f"                    if ({_BUBBLE}.isWaiting(currentMessageObject)) {{ // pluma\n"
+     "                        updateButtonState(false, true, false);\n"
+     "                        return;\n"
+     "                    }\n"
+     "                    if (hasMiniProgress == 2 && miniButtonState != 1) {\n"
+     "                        miniButtonState = 1;\n"
+     "                        radialProgress.setProgress(0, false);\n"
+     "                        radialProgress.setMiniIcon(getMiniIconForCurrentState(), false, true);\n"
+     "                    }\n"
+     "                    updatePlayingMessageProgress();\n"),
+    (CHAT_MESSAGE_CELL,
+     "        } else if (buttonState == 4) {\n            if (documentAttachType == DOCUMENT_ATTACH_TYPE_AUDIO ||",
+     f"        }} else if (buttonState == 4 && {_MEDIA}.isTrack(currentMessageObject)) {{ // pluma: not waited for any more\n"
+     "            MediaController.getInstance().cleanupPlayer(true, true);\n"
+     "        } else if (buttonState == 4) {\n            if (documentAttachType == DOCUMENT_ATTACH_TYPE_AUDIO ||"),
+    (CHAT_AUDIO,
+     "        cell.totalHeight = dp(82) + cell.namesOffset;\n",
+     f"        cell.totalHeight = dp(82) + cell.namesOffset + ({_BUBBLE}.hasTimecode(messageObject) ? dp({_BUBBLE}.LINE) : 0); // pluma\n"),
+    (CHAT_AUDIO,
+     "        cell.seekBarY = dp(29) + cell.namesOffset + cell.mediaOffsetY",
+     f"        cell.seekBarY = dp({_BUBBLE}.hasTimecode(cell.currentMessageObject) ? 28 + {_BUBBLE}.LINE : 29) + cell.namesOffset + cell.mediaOffsetY"),
+    (CHAT_AUDIO,
+     "        boolean showSeekbar = MediaController.getInstance().isPlayingMessage(cell.currentMessageObject);\n",
+     f"        final boolean plumaLine = {_BUBBLE}.hasTimecode(cell.currentMessageObject); // pluma: a line of its own, always there\n"
+     "        boolean showSeekbar = plumaLine || MediaController.getInstance().isPlayingMessage(cell.currentMessageObject);\n"),
+    (CHAT_AUDIO,
+     "        if (toSeekBarProgress < 1f) {\n            float x = tx + cell.timeAudioX + performerX;\n            float y = dp(35) + cell.namesOffset + cell.getMediaOffsetY();\n"
+     "            if (toSeekBarProgress != 0) {\n",
+     "        final float toSeekBarProgress = plumaLine ? 0 : this.toSeekBarProgress; // pluma: the performer stays\n"
+     "        if (toSeekBarProgress < 1f) {\n            float x = tx + cell.timeAudioX + performerX;\n            float y = dp(35) + cell.namesOffset + cell.getMediaOffsetY();\n"
+     "            if (toSeekBarProgress != 0) {\n"),
+    (CHAT_AUDIO,
+     "        canvas.translate(tx + cell.timeAudioX, dp(57) + cell.namesOffset + cell.getMediaOffsetY());\n        cell.durationLayout.draw(canvas);\n",
+     f"        canvas.translate(tx + cell.timeAudioX, dp(plumaLine ? 57 + {_BUBBLE}.LINE : 57) + cell.namesOffset + cell.getMediaOffsetY());\n        cell.durationLayout.draw(canvas);\n"),
+    (CHAT_AUDIO,
+     "            cell.seekBar.draw(canvas);\n",
+     f"            if ({_MEDIA}.isTrack(cell.currentMessageObject)) {{ // pluma: no knob, for nobody moves it\n"
+     f"                {_BUBBLE}.drawLine(canvas, cell.currentMessageObject, cell.seekBar.getWidth(), dp(30), cell.getThemedColor(cell.currentMessageObject.isOutOwner() ? Theme.key_chat_outAudioSeekbarFill : Theme.key_chat_inAudioSeekbarFill));\n"
+     "            } else {\n"
+     "                cell.seekBar.draw(canvas);\n"
+     "            }\n"),
+    (CHAT_ACCESSIBILITY,
+     "cell.currentMessageObject.isMusic()) && MediaController.getInstance().isPlayingMessage(cell.currentMessageObject)) {\n",
+     f"cell.currentMessageObject.isMusic()) && MediaController.getInstance().isPlayingMessage(cell.currentMessageObject) && !{_MEDIA}.isTrack(cell.currentMessageObject)) {{ // pluma\n"),
+    # The card of an album or a playlist.
+    (CHAT_MESSAGE_CELL,
+     '                    } else if ("telegram_call".equals(webpageType)) {\n',
+     f'                    }} else if ({MUSIC_TL}.CARD.equals(webpageType)) {{ // pluma\n'
+     f"                        {_MEDIA}.fillCard(messageObject);\n"
+     "                        drawInstantView = true;\n"
+     f"                        drawInstantViewType = {_CHAT}.OPEN;\n"
+     f"                        instantViewButtonText = {_CHAT}.openText();\n"
+     '                    } else if ("telegram_call".equals(webpageType)) {\n'),
+    (CHAT_MESSAGE_CELL,
+     "smallImage = !slideshow && (!drawInstantView || drawInstantViewType == 1 ||",
+     f"smallImage = !slideshow && (!drawInstantView || drawInstantViewType == {_CHAT}.OPEN || drawInstantViewType == 1 ||"),
+    (CHAT_MESSAGE_CELL,
+     '                "telegram_aicomposetone".equals(type);\n',
+     f'                "telegram_aicomposetone".equals(type) || {MUSIC_TL}.CARD.equals(type);\n'),
+    # A chat.
+    (CHAT_ACTIVITY,
+     "        public void didPressInstantButton(ChatMessageCell cell, int type) {\n            MessageObject messageObject = cell.getMessageObject();\n",
+     "        public void didPressInstantButton(ChatMessageCell cell, int type) {\n            MessageObject messageObject = cell.getMessageObject();\n"
+     f"            if (type == {_CHAT}.OPEN) {{ // pluma: an album or a playlist\n"
+     f"                {_CHAT}.open(ChatActivity.this, messageObject);\n"
+     "                return;\n"
+     "            }\n"),
+    (CHAT_ACTIVITY,
+     "        if (showWelcomeMessageRevertOption(primaryMessage)) {\n            items.add(",
+     f"        {_CHAT}.menu(currentAccount, selectedObject, items, options, icons, OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC, OPTION_SHARE, OPTION_COPY_LINK, OPTION_FORWARD); // pluma\n"
+     "        if (showWelcomeMessageRevertOption(primaryMessage)) {\n            items.add("),
+    (CHAT_ACTIVITY,
+     "        boolean preserveDim = false;\n        switch (option) {\n            case OPTION_RETRY: {\n",
+     "        boolean preserveDim = false;\n        switch (option) {\n"
+     f"            case {_CHAT}.LIBRARY: // pluma\n"
+     f"            case {_CHAT}.PLAYLIST:\n"
+     f"            case {_CHAT}.DOWNLOAD:\n"
+     f"                {_CHAT}.run(this, selectedObject, option);\n"
+     "                break;\n"
+     "            case OPTION_RETRY: {\n"),
+    (CHAT_ACTIVITY,
+     "                forwardingMessage = selectedObject;\n                forwardingMessageGroup = selectedObjectGroup;\n                Bundle args = new Bundle();\n",
+     f"                if ({_CHAT}.forward(this, selectedObject, themeDelegate)) {{ // pluma: one track, with its timecode\n"
+     "                    break;\n"
+     "                }\n"
+     "                forwardingMessage = selectedObject;\n                forwardingMessageGroup = selectedObjectGroup;\n                Bundle args = new Bundle();\n"
+     f'                args.putBoolean("plumaMusic", {_MEDIA}.isMusic(selectedObject)); // pluma\n'),
+    (CHAT_ACTIVITY,
+     "        boolean hasInvoice = false;\n        for (int a = 0; a < 2; a++) {\n            for (int b = 0; b < selectedMessagesIds[a].size(); b++) {\n                MessageObject messageObject = selectedMessagesIds[a].valueAt(b);\n",
+     "        boolean hasInvoice = false;\n        boolean plumaMusic = false; // pluma\n        for (int a = 0; a < 2; a++) {\n            for (int b = 0; b < selectedMessagesIds[a].size(); b++) {\n                MessageObject messageObject = selectedMessagesIds[a].valueAt(b);\n"
+     f"                plumaMusic |= {_MEDIA}.isMusic(messageObject);\n"),
+    (CHAT_ACTIVITY,
+     '        args.putInt("messagesCount", canForwardMessagesCount);\n',
+     '        args.putInt("messagesCount", canForwardMessagesCount);\n'
+     '        args.putBoolean("plumaMusic", plumaMusic); // pluma\n'),
+    (CHAT_ACTIVITY,
+     "    private boolean canSaveSelectedMessage(MessageObject messageObject) {\n        return !isPeerNoForwards()",
+     f"    private boolean canSaveSelectedMessage(MessageObject messageObject) {{\n        return !{_MEDIA}.isMusic(messageObject) /* pluma: its file is the section's */ && !isPeerNoForwards()"),
+    (DIALOGS,
+     '            hasPoll = arguments.getInt("hasPoll", 0);\n',
+     '            hasPoll = arguments.getInt("hasPoll", 0);\n'
+     '            hasPlumaMusic = arguments.getBoolean("plumaMusic", false);\n'),
+    (DIALOGS,
+     "    private int hasPoll;\n",
+     "    private int hasPoll;\n    private boolean hasPlumaMusic; // pluma: what is forwarded has music, which no secret chat takes\n"),
+    (DIALOGS,
+     "DialogObject.isEncryptedDialog(dialogId) && (hasPoll != 0 || hasInvoice)) {\n"
+     "                AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());\n"
+     "                builder.setTitle(LocaleController.getString(R.string.SendMessageTitle));\n"
+     "                if (hasPoll == 3) {\n",
+     "DialogObject.isEncryptedDialog(dialogId) && (hasPoll != 0 || hasInvoice || hasPlumaMusic)) {\n"
+     "                AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());\n"
+     "                builder.setTitle(LocaleController.getString(R.string.SendMessageTitle));\n"
+     "                if (hasPlumaMusic) {\n"
+     "                    builder.setMessage(LocaleController.getString(R.string.PlumaMusicNoSecretChats));\n"
+     "                } else if (hasPoll == 3) {\n"),
+    # The list of the music of a chat.
+    (SHARED_AUDIO,
+     "        if (thumb instanceof TLRPC.TL_photoSize || thumb instanceof TLRPC.TL_photoSizeProgressive) {\n            radialProgress.setImageOverlay(thumb, document, messageObject);\n",
+     f"        if ({_PLAYER}.isTrack(messageObject)) {{ // pluma\n"
+     f"            radialProgress.setImageOverlay({_PLAYER}.cover(messageObject, 160), messageObject);\n"
+     "        } else if (thumb instanceof TLRPC.TL_photoSize || thumb instanceof TLRPC.TL_photoSizeProgressive) {\n            radialProgress.setImageOverlay(thumb, document, messageObject);\n"),
+    (SHARED_AUDIO,
+     "    public void updateButtonState(boolean ifSame, boolean animated) {\n        String fileName = currentMessageObject.getFileName();\n",
+     "    public void updateButtonState(boolean ifSame, boolean animated) {\n"
+     f"        if ({_BUBBLE}.isWaiting(currentMessageObject)) {{ // pluma: the server prepares the track\n"
+     "            buttonState = 4;\n"
+     "            miniButtonState = -1;\n"
+     "            radialProgress.setProgress(0, false);\n"
+     "            radialProgress.setIcon(getIconForCurrentState(), ifSame, animated);\n"
+     "            radialProgress.setMiniIcon(MediaActionDrawable.ICON_NONE, ifSame, animated);\n"
+     "            invalidate();\n"
+     "            return;\n"
+     "        }\n"
+     "        String fileName = currentMessageObject.getFileName();\n"),
+    (SHARED_AUDIO,
+     "            hasMiniProgress = fileExists ? 1 : 2;\n",
+     f"            hasMiniProgress = fileExists || {_MEDIA}.isTrack(currentMessageObject) ? 1 : 2; // pluma\n"),
+    (SHARED_AUDIO,
+     "            if (needPlayMessage(currentMessageObject)) {\n",
+     "            if (needPlayMessage(currentMessageObject)) {\n"
+     f"                if ({_BUBBLE}.isWaiting(currentMessageObject)) {{ // pluma\n"
+     "                    updateButtonState(false, true);\n"
+     "                    return;\n"
+     "                }\n"),
+    (SHARED_AUDIO,
+     "        } else if (buttonState == 4) {\n            FileLoader.getInstance(currentAccount).cancelLoadFile(currentMessageObject.getDocument());\n",
+     f"        }} else if (buttonState == 4 && {_MEDIA}.isTrack(currentMessageObject)) {{ // pluma\n"
+     "            MediaController.getInstance().cleanupPlayer(true, true);\n"
+     "        } else if (buttonState == 4) {\n            FileLoader.getInstance(currentAccount).cancelLoadFile(currentMessageObject.getDocument());\n"),
+    # Sending.
+    (SEND_MESSAGES_HELPER,
+     "        if (messages == null || messages.isEmpty()) {\n            return 0;\n        }\n        int sendResult = 0;\n        long myId = getUserConfig().getClientUserId();\n        boolean isChannel = false;\n",
+     "        if (messages == null || messages.isEmpty()) {\n            return 0;\n        }\n"
+     f"        final Integer plumaResult = {_SHARE}.send(currentAccount, messages, peer, notify, replyToTopMsg, video_timestamp, payStars, monoForumPeerId); // pluma: of the section, in no chat yet\n"
+     "        if (plumaResult != null) {\n"
+     "            return plumaResult;\n"
+     "        }\n"
+     f"        if (DialogObject.isEncryptedDialog(peer) && {_MEDIA}.isAnyMusic(messages)) {{\n"
+     "            return 20;\n"
+     "        }\n"
+     "        int sendResult = 0;\n        long myId = getUserConfig().getClientUserId();\n        boolean isChannel = false;\n"),
+    (SEND_MESSAGES_HELPER,
+     "                } else {\n                    newMsg.media = msgObj.messageOwner.media;\n                }\n",
+     f"                }} else {{\n                    newMsg.media = {_MEDIA}.forwarded(msgObj.messageOwner.media, video_timestamp); // pluma\n                }}\n"),
+    (SEND_MESSAGES_HELPER,
+     "                    if (retryMessageObject.isDice()) {\n                        type = MEDIA_TYPE_DICE;\n",
+     f"                    if ({_MEDIA}.isMusic(retryMessageObject)) {{ // pluma\n"
+     "                        location = newMsg.media;\n"
+     "                        caption = newMsg.message;\n"
+     "                        type = 1;\n"
+     "                    } else if (retryMessageObject.isDice()) {\n                        type = MEDIA_TYPE_DICE;\n"),
+    (SEND_MESSAGES_HELPER,
+     "                        inputMedia = TlUtils.toInputMediaGeo(location);\n",
+     f"                        inputMedia = {_MEDIA}.isMusic(location) ? {_MEDIA}.input(location) : TlUtils.toInputMediaGeo(location); // pluma\n"),
+    (SEND_MESSAGES_HELPER,
+     "        TLRPC.Message newMsg = newMsgObj.messageOwner;\n\n        final String originalPath = originalPaths.isEmpty()",
+     "        TLRPC.Message newMsg = newMsgObj.messageOwner;\n"
+     f"        if ({_MEDIA}.isMusic(newMsg) && sentMessage != null) {{ // pluma: there is no file of its own to rename\n"
+     "            newMsg.message = sentMessage.message;\n"
+     "            return;\n"
+     "        }\n"
+     "\n        final String originalPath = originalPaths.isEmpty()"),
+    # Sharing.
+    (SHARE_ALERT,
+     "    public TextView timestampTextView;\n",
+     "    public TextView timestampTextView;\n"
+     "    private org.telegram.pluma.music.PlumaMusicTimecode plumaTimecode; // pluma: the line of the timecode of a track\n"
+     "\n"
+     "    // pluma: how much the panel of the timecode lifts what is over it, in dp.\n"
+     "    private int plumaTimestampHeight() {\n"
+     "        return plumaTimecode != null ? org.telegram.pluma.music.PlumaMusicTimecode.HEIGHT - 10 : 48;\n"
+     "    }\n"),
+    (SHARE_ALERT,
+     "dp(100 + (timestampFrameLayout != null ? 48 : 0))",
+     "dp(100 + (timestampFrameLayout != null ? plumaTimestampHeight() : 0))"),
+    (SHARE_ALERT,
+     "dp(60 + (timestampFrameLayout != null ? 48 : 0))",
+     "dp(60 + (timestampFrameLayout != null ? plumaTimestampHeight() : 0))"),
+    (SHARE_ALERT,
+     "            bottomMargin += dp(48);\n",
+     "            bottomMargin += dp(plumaTimestampHeight());\n"),
+    (SHARE_ALERT,
+     "        if (video_timestamp != null) {\n            timestamp = video_timestamp;\n",
+     f"        plumaTimecode = {_SHARE}.timecode(context, messages, resourcesProvider); // pluma\n"
+     "        if (plumaTimecode != null) {\n"
+     "            timestampFrameLayout = new FrameLayout(context);\n"
+     "            timestampFrameLayout.addView(plumaTimecode, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));\n"
+     "            containerView.addView(timestampFrameLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, org.telegram.pluma.music.PlumaMusicTimecode.HEIGHT, Gravity.LEFT | Gravity.BOTTOM));\n"
+     "        } else if (video_timestamp != null) {\n            timestamp = video_timestamp;\n"),
+    (SHARE_ALERT,
+     "        if (timestampCheckbox != null && timestampCheckbox.isChecked()) {\n            video_timestamp = timestamp;\n",
+     "        if (plumaTimecode != null) { // pluma\n"
+     "            video_timestamp = plumaTimecode.toForward();\n"
+     "        } else if (timestampCheckbox != null && timestampCheckbox.isChecked()) {\n            video_timestamp = timestamp;\n"),
+    (SHARE_ALERT,
+     "            if (timestampFrameLayout != null && pickerBottom == null) {\n                timestampFrameLayout.setVisibility(View.VISIBLE);\n",
+     "            if (timestampFrameLayout != null && pickerBottom == null && plumaTimecode == null) {\n                timestampFrameLayout.setVisibility(View.VISIBLE);\n"),
+    (SHARE_ALERT,
+     "        if (timestampFrameLayout != null && pickerBottom == null) {\n            animators.add(",
+     "        if (timestampFrameLayout != null && pickerBottom == null && plumaTimecode == null) {\n            animators.add("),
+    (SHARE_ALERT,
+     "                        if (timestampFrameLayout != null && pickerBottom == null) {\n                            timestampFrameLayout.setVisibility(View.INVISIBLE);\n",
+     "                        if (timestampFrameLayout != null && pickerBottom == null && plumaTimecode == null) {\n                            timestampFrameLayout.setVisibility(View.INVISIBLE);\n"),
+    (SHARE_ALERT,
+     "    public void dismissInternal() {\n        super.dismissInternal();\n",
+     "    public void dismissInternal() {\n        super.dismissInternal();\n"
+     "        if (plumaTimecode != null) { // pluma: what played before the timecode was chosen comes back\n"
+     "            plumaTimecode.end();\n"
+     "        }\n"),
+    # The screen of the player.
+    (CONTEXT_VIEW,
+     "                            new AudioPlayerAlert(activity, resourcesProvider).show();\n",
+     f"                            {_SHEET}.create(activity, resourcesProvider).show(); // pluma\n"),
+    (CONTEXT_VIEW,
+     "                            new AudioPlayerAlert(LaunchActivity.instance, resourcesProvider).show();\n",
+     f"                            {_SHEET}.create(LaunchActivity.instance, resourcesProvider).show(); // pluma\n"),
+    (LAUNCH_ACTIVITY,
+     "                    fragment.showDialog(new AudioPlayerAlert(this, null));\n",
+     f"                    fragment.showDialog({_SHEET}.create(this, null)); // pluma\n"),
+    (CHAT_ACTIVITY,
+     "                    showDialog(new AudioPlayerAlert(getContext(), themeDelegate));\n",
+     f"                    showDialog({_SHEET}.create(getContext(), themeDelegate)); // pluma\n"),
+    # The sheet of the paperclip: the section's tab second, after the gallery, in the place of the
+    # app's own tab of the device's audio, which the files have too.
+    (CHAT_ATTACH,
+     "    public static final int LAYOUT_TYPE_MONEY = 17;\n",
+     "    public static final int LAYOUT_TYPE_MONEY = 17;\n"
+     "    private static final int LAYOUT_TYPE_PLUMA_MUSIC = 18; // pluma\n"),
+    (CHAT_ATTACH,
+     "    private AttachAlertLayout[] layouts = new AttachAlertLayout[14];\n",
+     "    private AttachAlertLayout[] layouts = new AttachAlertLayout[15];\n"
+     f"    private {_ATTACH} plumaMusicLayout; // pluma\n"
+     "\n"
+     "    // pluma: the Music section's things to send.\n"
+     "    private void openPlumaMusicLayout() {\n"
+     "        if (!musicEnabled) {\n"
+     "            showLayout(restrictedLayout = new ChatAttachRestrictedLayout(3, this, getContext(), resourcesProvider));\n"
+     "            return;\n"
+     "        }\n"
+     "        if (plumaMusicLayout == null) {\n"
+     f"            layouts[14] = plumaMusicLayout = new {_ATTACH}(this, getContext(), resourcesProvider, iBlur3FactoryLiquidGlass);\n"
+     "        }\n"
+     "        final TLRPC.Chat chat = ((ChatActivity) baseFragment).getCurrentChat();\n"
+     "        plumaMusicLayout.setMost(chat != null && !ChatObject.hasAdminRights(chat) && chat.slowmode_enabled ? 1 : -1);\n"
+     "        showLayout(plumaMusicLayout);\n"
+     "    }\n"),
+    (CHAT_ATTACH,
+     "                } else if (num == 3) {\n                    if (!musicEnabled && checkCanRemoveRestrictionsByBoosts()) {\n",
+     "                } else if (num == LAYOUT_TYPE_PLUMA_MUSIC) { // pluma\n"
+     "                    if (!musicEnabled && checkCanRemoveRestrictionsByBoosts()) {\n"
+     "                        return;\n"
+     "                    }\n"
+     "                    openPlumaMusicLayout();\n"
+     "                } else if (num == 3) {\n                    if (!musicEnabled && checkCanRemoveRestrictionsByBoosts()) {\n"),
+    (CHAT_ATTACH,
+     "        } else if (layout == audioLayout) {\n            newId = LAYOUT_TYPE_MUSIC;\n",
+     "        } else if (layout == plumaMusicLayout) {\n            newId = LAYOUT_TYPE_PLUMA_MUSIC; // pluma\n"
+     "        } else if (layout == audioLayout) {\n            newId = LAYOUT_TYPE_MUSIC;\n"),
+    (CHAT_ATTACH,
+     "        audioLayout = null;\n        pollLayout = null;\n",
+     "        audioLayout = null;\n        plumaMusicLayout = null; // pluma\n        pollLayout = null;\n"),
+    (CHAT_ATTACH,
+     "        private int musicButton;\n",
+     "        private int musicButton;\n        private boolean plumaMusic; // pluma: the music button is the section's\n"),
+    (CHAT_ATTACH,
+     "            musicButton = -1;\n            pollButton = -1;\n            todoButton = -1;\n",
+     "            musicButton = -1;\n            plumaMusic = false; // pluma\n            pollButton = -1;\n            todoButton = -1;\n"),
+    (CHAT_ATTACH,
+     "                galleryButton = buttonsCount++;\n                documentButton = buttonsCount++;\n                if (MessagesController.getInstance(currentAccount).config.walletAvailable.get()",
+     "                galleryButton = buttonsCount++;\n"
+     f"                plumaMusic = {_ATTACH}.isOffered(baseFragment); // pluma\n"
+     "                if (plumaMusic) {\n"
+     "                    musicButton = buttonsCount++;\n"
+     "                }\n"
+     "                documentButton = buttonsCount++;\n                if (MessagesController.getInstance(currentAccount).config.walletAvailable.get()"),
+    (CHAT_ATTACH,
+     "                musicButton = buttonsCount++;\n                if (todoEnabled) {\n",
+     "                if (!plumaMusic) musicButton = buttonsCount++; // pluma\n                if (todoEnabled) {\n"),
+    (CHAT_ATTACH,
+     "            if (position == musicButton) return getString(R.string.AttachMusic);\n",
+     "            if (position == musicButton) return getString(plumaMusic ? R.string.PlumaMusic : R.string.AttachMusic); // pluma\n"),
+    (CHAT_ATTACH,
+     "                    } else if (position == musicButton) {\n                        attachButton.setTextAndIcon(3,",
+     "                    } else if (position == musicButton && plumaMusic) { // pluma\n"
+     "                        attachButton.setTextAndIcon(LAYOUT_TYPE_PLUMA_MUSIC, getString(R.string.PlumaMusic), GlassTabView.TabAnimation.MUSIC);\n"
+     "                        attachButton.setTag(LAYOUT_TYPE_PLUMA_MUSIC);\n"
+     "                    } else if (position == musicButton) {\n                        attachButton.setTextAndIcon(3,"),
+    (CHAT_ACTIVITY,
+     "    public void sendAudio(ArrayList<MessageObject> audios, CharSequence caption,",
+     "    // pluma: tracks, albums and playlists of the Music section, each a message of its own; the words\n"
+     "    // go with the last one, the reply with the first.\n"
+     "    public void sendPlumaMusic(ArrayList<TLRPC.MessageMedia> media, CharSequence caption, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long effectId, long payStars) {\n"
+     "        if (!checkSlowModeAlert()) {\n"
+     "            return;\n"
+     "        }\n"
+     "        for (int a = 0; a < media.size(); a++) {\n"
+     "            final SendMessagesHelper.SendMessageParams params = SendMessagesHelper.SendMessageParams.of(media.get(a), dialog_id, a == 0 ? replyingMessageObject : getThreadMessage(), getThreadMessage(), null, null, notify, scheduleDate, scheduleRepeatPeriod);\n"
+     "            if (a == media.size() - 1 && !TextUtils.isEmpty(caption)) {\n"
+     "                final CharSequence[] text = {AndroidUtilities.getTrimmedString(caption)};\n"
+     "                params.entities = getMediaDataController().getEntities(text, true);\n"
+     "                params.caption = text[0].toString();\n"
+     "            }\n"
+     "            params.replyQuote = a == 0 ? replyingQuote : null;\n"
+     "            params.sendMessageChatArguments = getMessageChatSendParams();\n"
+     "            params.effect_id = a == 0 ? effectId : 0;\n"
+     "            params.payStars = payStars;\n"
+     "            params.monoForumPeer = getSendMonoForumPeerId();\n"
+     "            params.suggestionParams = messageSuggestionParams;\n"
+     "            getSendMessagesHelper().sendMessage(params);\n"
+     "        }\n"
+     "        if (chatMode == 0) {\n"
+     "            moveScrollToLastMessage(false);\n"
+     "        }\n"
+     "        afterMessageSend();\n"
+     "    }\n"
+     "\n"
+     "    public void sendAudio(ArrayList<MessageObject> audios, CharSequence caption,"),
+    # What others listen to, and who sees what the user does.
+    (MESSAGES_CONTROLLER,
+     "                        } else if (update.key instanceof TLRPC.TL_privacyKeyStarGiftsAutoSave) {\n",
+     f"                        }} else if (update.key instanceof {MUSIC_TL}.TL_privacyKeyPlumaListening) {{ // pluma\n"
+     "                            getContactsController().setPrivacyRules(update.rules, ContactsController.PRIVACY_RULES_TYPE_PLUMA_LISTENING);\n"
+     "                        } else if (update.key instanceof TLRPC.TL_privacyKeyStarGiftsAutoSave) {\n"),
+    (CONTACTS_CONTROLLER,
+     "    public final static int PRIVACY_RULES_TYPE_COUNT = 15;\n",
+     "    public final static int PRIVACY_RULES_TYPE_PLUMA_LISTENING = 15; // pluma: who sees what the user listens to\n"
+     "    public final static int PRIVACY_RULES_TYPE_COUNT = 16;\n"),
+    (CONTACTS_CONTROLLER,
+     "    private ArrayList<TLRPC.PrivacyRule> musicPrivacyRules;\n",
+     "    private ArrayList<TLRPC.PrivacyRule> musicPrivacyRules;\n    private ArrayList<TLRPC.PrivacyRule> plumaListeningRules;\n"),
+    (CONTACTS_CONTROLLER,
+     "        musicPrivacyRules = null;\n",
+     "        musicPrivacyRules = null;\n        plumaListeningRules = null;\n"),
+    (CONTACTS_CONTROLLER,
+     "            loadingPrivacyInfo[a] = 1;\n            final int num = a;\n",
+     f"            if (a == PRIVACY_RULES_TYPE_PLUMA_LISTENING && !{_MUSIC}.isAvailable(currentAccount)) {{\n"
+     "                continue; // pluma: the server has the key for who has the section\n"
+     "            }\n"
+     "            loadingPrivacyInfo[a] = 1;\n            final int num = a;\n"),
+    (CONTACTS_CONTROLLER,
+     "                case PRIVACY_RULES_TYPE_LASTSEEN:\n                    req.key =",
+     f"                case PRIVACY_RULES_TYPE_PLUMA_LISTENING:\n                    req.key = new {MUSIC_TL}.TL_inputPrivacyKeyPlumaListening();\n                    break;\n"
+     "                case PRIVACY_RULES_TYPE_LASTSEEN:\n                    req.key ="),
+    (CONTACTS_CONTROLLER,
+     "                        case PRIVACY_RULES_TYPE_LASTSEEN:\n                            lastseenPrivacyRules = rules.rules;\n",
+     "                        case PRIVACY_RULES_TYPE_PLUMA_LISTENING:\n                            plumaListeningRules = rules.rules;\n                            break;\n"
+     "                        case PRIVACY_RULES_TYPE_LASTSEEN:\n                            lastseenPrivacyRules = rules.rules;\n"),
+    (CONTACTS_CONTROLLER,
+     "            case PRIVACY_RULES_TYPE_LASTSEEN:\n                return lastseenPrivacyRules;\n",
+     "            case PRIVACY_RULES_TYPE_PLUMA_LISTENING:\n                return plumaListeningRules;\n"
+     "            case PRIVACY_RULES_TYPE_LASTSEEN:\n                return lastseenPrivacyRules;\n"),
+    (CONTACTS_CONTROLLER,
+     "            case PRIVACY_RULES_TYPE_LASTSEEN:\n                lastseenPrivacyRules = rules;\n",
+     "            case PRIVACY_RULES_TYPE_PLUMA_LISTENING:\n                plumaListeningRules = rules;\n                break;\n"
+     "            case PRIVACY_RULES_TYPE_LASTSEEN:\n                lastseenPrivacyRules = rules;\n"),
+    (PRIVACY_SETTINGS,
+     "    private int musicRow;\n",
+     "    private int musicRow;\n    private int plumaListeningRow;\n"),
+    (PRIVACY_SETTINGS,
+     "        musicRow = rowCount++;\n",
+     f"        musicRow = rowCount++;\n        plumaListeningRow = {_MUSIC}.isAvailable(currentAccount) ? rowCount++ : -1; // pluma\n"),
+    (PRIVACY_SETTINGS,
+     "            } else if (position == musicRow) {\n                presentFragment(",
+     "            } else if (position == plumaListeningRow) {\n"
+     "                presentFragment(new PrivacyControlActivity(ContactsController.PRIVACY_RULES_TYPE_PLUMA_LISTENING));\n"
+     "            } else if (position == musicRow) {\n                presentFragment("),
+    (PRIVACY_SETTINGS,
+     "                    position == musicRow && !getContactsController().getLoadingPrivacyInfo(",
+     "                    position == plumaListeningRow && !getContactsController().getLoadingPrivacyInfo(ContactsController.PRIVACY_RULES_TYPE_PLUMA_LISTENING) ||\n"
+     "                    position == musicRow && !getContactsController().getLoadingPrivacyInfo("),
+    (PRIVACY_SETTINGS,
+     "                    } else if (position == musicRow) {\n                        if (getContactsController()",
+     "                    } else if (position == plumaListeningRow) {\n"
+     "                        if (getContactsController().getLoadingPrivacyInfo(ContactsController.PRIVACY_RULES_TYPE_PLUMA_LISTENING)) {\n"
+     "                            showLoading = true;\n"
+     "                            loadingLen = 30;\n"
+     "                        } else {\n"
+     "                            value = formatRulesString(getAccountInstance(), ContactsController.PRIVACY_RULES_TYPE_PLUMA_LISTENING);\n"
+     "                        }\n"
+     "                        textCell.setTextAndValue(getString(R.string.PlumaMusicListeningPrivacy), value, true);\n"
+     "                    } else if (position == musicRow) {\n                        if (getContactsController()"),
+    (PRIVACY_CONTROL,
+     "    public final static int PRIVACY_RULES_TYPE_MUSIC = 14;\n",
+     "    public final static int PRIVACY_RULES_TYPE_MUSIC = 14;\n    public final static int PRIVACY_RULES_TYPE_PLUMA_LISTENING = 15; // pluma\n"),
+    (PRIVACY_CONTROL,
+     "        } else if (rulesType == PRIVACY_RULES_TYPE_MUSIC) {\n            simpleActionBar.setTitle(",
+     "        } else if (rulesType == PRIVACY_RULES_TYPE_PLUMA_LISTENING) {\n            simpleActionBar.setTitle(LocaleController.getString(R.string.PlumaMusicListeningPrivacy));\n"
+     "        } else if (rulesType == PRIVACY_RULES_TYPE_MUSIC) {\n            simpleActionBar.setTitle("),
+    (PRIVACY_CONTROL,
+     "        } else if (rulesType == PRIVACY_RULES_TYPE_MUSIC) {\n            req.key =",
+     f"        }} else if (rulesType == PRIVACY_RULES_TYPE_PLUMA_LISTENING) {{\n            req.key = new {MUSIC_TL}.TL_inputPrivacyKeyPlumaListening();\n"
+     "        } else if (rulesType == PRIVACY_RULES_TYPE_MUSIC) {\n            req.key ="),
+    (PRIVACY_CONTROL,
+     "            rulesType == PRIVACY_RULES_TYPE_MUSIC ||\n",
+     "            rulesType == PRIVACY_RULES_TYPE_MUSIC ||\n            rulesType == PRIVACY_RULES_TYPE_PLUMA_LISTENING ||\n"),
+    (PRIVACY_CONTROL,
+     "rulesType != PRIVACY_RULES_TYPE_MUSIC) {\n                            textCell.setTextAndValue(LocaleController.getString(R.string.AlwaysAllow)",
+     "rulesType != PRIVACY_RULES_TYPE_MUSIC && rulesType != PRIVACY_RULES_TYPE_PLUMA_LISTENING) {\n                            textCell.setTextAndValue(LocaleController.getString(R.string.AlwaysAllow)"),
+    (PRIVACY_CONTROL,
+     "rulesType != PRIVACY_RULES_TYPE_MUSIC) {\n                            textCell.setTextAndValue(LocaleController.getString(R.string.NeverAllow)",
+     "rulesType != PRIVACY_RULES_TYPE_MUSIC && rulesType != PRIVACY_RULES_TYPE_PLUMA_LISTENING) {\n                            textCell.setTextAndValue(LocaleController.getString(R.string.NeverAllow)"),
+    (PRIVACY_CONTROL,
+     "                        } else if (rulesType == PRIVACY_RULES_TYPE_MUSIC) {\n                            privacyCell.setText(LocaleController.getString(R.string.PrivacyMusicInfo3));\n",
+     "                        } else if (rulesType == PRIVACY_RULES_TYPE_PLUMA_LISTENING) {\n                            privacyCell.setText(LocaleController.getString(R.string.PlumaMusicListeningPrivacyText));\n"
+     "                        } else if (rulesType == PRIVACY_RULES_TYPE_MUSIC) {\n                            privacyCell.setText(LocaleController.getString(R.string.PrivacyMusicInfo3));\n"),
+    (PRIVACY_CONTROL,
+     "                        } else if (rulesType == PRIVACY_RULES_TYPE_MUSIC) {\n                            privacyCell.setText(LocaleController.getString(R.string.PrivacyMusicInfo));\n",
+     "                        } else if (rulesType == PRIVACY_RULES_TYPE_PLUMA_LISTENING) {\n                            privacyCell.setText(LocaleController.getString(R.string.CustomShareSettingsHelp));\n"
+     "                        } else if (rulesType == PRIVACY_RULES_TYPE_MUSIC) {\n                            privacyCell.setText(LocaleController.getString(R.string.PrivacyMusicInfo));\n"),
+    (PRIVACY_CONTROL,
+     "                        } else if (rulesType == PRIVACY_RULES_TYPE_MUSIC) {\n                            headerCell.setText(",
+     "                        } else if (rulesType == PRIVACY_RULES_TYPE_PLUMA_LISTENING) {\n                            headerCell.setText(LocaleController.getString(R.string.PlumaMusicListeningPrivacyWho));\n"
+     "                        } else if (rulesType == PRIVACY_RULES_TYPE_MUSIC) {\n                            headerCell.setText("),
+    (CHAT_AVATAR,
+     "                    useOnlineColor = isOnline[0];\n                }\n                newSubtitle = newStatus;\n",
+     "                    useOnlineColor = isOnline[0];\n"
+     f"                    final CharSequence plumaListens = parentFragment.getChatMode() == 0 ? {_LISTENING}.line(currentAccount, user) : null; // pluma\n"
+     "                    if (plumaListens != null) {\n"
+     "                        newStatus = plumaListens;\n"
+     "                        useOnlineColor = true;\n"
+     "                        if (subtitleTextView != null) {\n"
+     f"                            subtitleTextView.setLeftDrawable(new {_LISTENING}.Mark(10, getThemedColor(Theme.key_chat_status)));\n"
+     "                        }\n"
+     "                    }\n"
+     "                }\n                newSubtitle = newStatus;\n"),
+    (DIALOG_CELL,
+     "    private boolean drawPremium;\n",
+     "    private boolean drawPremium;\n    private boolean plumaListens; // pluma: the person listens to music now\n"),
+    (DIALOG_CELL,
+     "        drawPremium = false;\n        drawForwardIcon = false;\n",
+     f"        drawPremium = false;\n        plumaListens = isPlumaListening();\n        drawForwardIcon = false;\n"),
+    (DIALOG_CELL,
+     "        if (drawBotVerified) {\n            nameWidth -= dp(21);\n        }\n        if (namePaddingEnd > 0) {\n",
+     "        if (drawBotVerified) {\n            nameWidth -= dp(21);\n        }\n"
+     "        if (plumaListens) { // pluma\n"
+     f"            nameWidth -= dp({_LISTENING}.MARK);\n"
+     "            if (LocaleController.isRTL) {\n"
+     f"                nameLeft += dp({_LISTENING}.MARK);\n"
+     "            }\n"
+     "        }\n"
+     "        if (namePaddingEnd > 0) {\n"),
+    (DIALOG_CELL,
+     "                    if (wasDrawnOnline != isOnline()) {\n                        invalidate = true;\n                    }\n",
+     "                    if (wasDrawnOnline != isOnline()) {\n                        invalidate = true;\n                    }\n"
+     "                    if (plumaListens != isPlumaListening()) { // pluma\n"
+     "                        continueUpdate = true;\n"
+     "                    }\n"),
+    (DIALOG_CELL,
+     "            if (dialogsType != 2 && (drawMuted || dialogMutedProgress > 0) && !drawVerified &&",
+     "            if (plumaListens && currentDialogFolderId == 0) { // pluma: after the name and its other signs\n"
+     "                final boolean sign = drawPremium || drawVerified || drawScam != 0;\n"
+     "                final boolean muted = !drawVerified && drawMuted;\n"
+     "                final float x = LocaleController.isRTL ? (muted && sign ? nameMutedIconLeft : nameMuteLeft) - dp(sign || muted ? 18 : 0)\n"
+     "                        : (muted && sign ? nameMutedIconLeft : nameMuteLeft) + dp(muted ? 20 : sign ? 24 : 0);\n"
+     "                float y = dp(useForceThreeLines || SharedConfig.useThreeLinesLayout ? 21 : 25);\n"
+     "                if ((!(useForceThreeLines || SharedConfig.useThreeLinesLayout) || isForumCell()) && hasTags()) {\n"
+     "                    y -= dp(9);\n"
+     "                }\n"
+     f"                {_LISTENING}.drawMark(canvas, this, x, y, resourcesProvider);\n"
+     "            }\n"
+     "            if (dialogsType != 2 && (drawMuted || dialogMutedProgress > 0) && !drawVerified &&"),
+    (DIALOG_CELL,
+     "    private boolean isOnline() {\n",
+     "    private boolean isPlumaListening() {\n"
+     f"        return user != null && encryptedChat == null && forumTopic == null && {_LISTENING}.isListening(currentAccount, user);\n"
+     "    }\n"
+     "\n"
+     "    private boolean isOnline() {\n"),
+    (PROFILE_ACTIVITY,
+     "            if (userInfo != null && userInfo.saved_music != null && (imageUpdater == null || myProfile)) {\n",
+     f"            if (({_LISTENING}.strip(currentAccount, userId, userInfo == null ? null : userInfo.saved_music) != null) && (imageUpdater == null || myProfile)) {{ // pluma\n"),
+    (PROFILE_ACTIVITY,
+     "            if (userInfo != null) {\n                musicView.setMusicDocument(userInfo.saved_music);\n            }\n",
+     f"            final TLRPC.Document plumaStrip = userId == 0 ? null : {_LISTENING}.strip(currentAccount, userId, userInfo == null ? null : userInfo.saved_music); // pluma: what the person listens to now\n"
+     "            if (plumaStrip != null) {\n                musicView.setMusicDocument(plumaStrip);\n            }\n"),
+    (PROFILE_ACTIVITY,
+     "            musicView.setOnClickListener(v -> {\n",
+     "            musicView.setOnClickListener(v -> {\n"
+     f"                if ({_LISTENING}.play(this, userId)) {{ // pluma\n"
+     "                    return;\n"
+     "                }\n"),
+    # What is kept on the device.
+    (DATA_SETTINGS,
+     "    private int storageUsageRow;\n",
+     "    private int storageUsageRow;\n    private int plumaMusicRow = -1; // pluma: the music kept on the device\n"),
+    (DATA_SETTINGS,
+     "        storageUsageRow = rowCount++;\n",
+     f"        storageUsageRow = rowCount++;\n        plumaMusicRow = {_MUSIC}.isAvailable(currentAccount) ? rowCount++ : -1; // pluma\n"),
+    (DATA_SETTINGS,
+     "            } else if (position == storageUsageRow) {\n                presentFragment(new CacheControlActivity());\n",
+     "            } else if (position == storageUsageRow) {\n                presentFragment(new CacheControlActivity());\n"
+     "            } else if (position == plumaMusicRow) { // pluma\n"
+     f"                presentFragment(new {_DOWNLOADS}());\n"),
+    (DATA_SETTINGS,
+     "                    } else if (position == dataUsageRow) {\n                        StatsController",
+     "                    } else if (position == plumaMusicRow) { // pluma\n"
+     f"                        textCell.setTextAndValueAndColorfulIcon(LocaleController.getString(R.string.PlumaMusicDownloadedMusic), {_DOWNLOADS}.size(currentAccount), true, R.drawable.files_music, 0xFFF09F1B, 0xFFE18D11, false);\n"
+     "                    } else if (position == dataUsageRow) {\n                        StatsController"),
+    (DATA_SETTINGS,
+     "            return position == mobileRow || position == roamingRow || position == wifiRow || position == storageUsageRow ||",
+     "            return position == mobileRow || position == roamingRow || position == wifiRow || position == plumaMusicRow || position == storageUsageRow ||"),
+    (DATA_SETTINGS,
+     "            } else if (position == storageUsageRow || position == dataUsageRow || position == storageNumRow) {\n",
+     "            } else if (position == storageUsageRow || position == plumaMusicRow || position == dataUsageRow || position == storageNumRow) {\n"),
+    (MESSAGES_CONTROLLER,
+     "        getUserConfig().clearConfig();\n        FeedReports.loggedOut(currentAccount);\n",
+     f"        {_MUSIC}.onLogout(currentAccount, getUserConfig().getClientUserId()); // pluma\n"
+     "        getUserConfig().clearConfig();\n        FeedReports.loggedOut(currentAccount);\n"),
+    # The card of an album or a playlist is not a text with a link that "Edit" could change.
+    (MESSAGE_OBJECT,
+     "        if (media != null && message.rich_message == null && (isRoundVideoDocument(media.document) ||",
+     f"        if (media instanceof TLRPC.TL_messageMediaWebPage && {_MEDIA}.isMusic(message)) {{ // pluma\n"
+     "            return false;\n"
+     "        }\n"
+     "        if (media != null && message.rich_message == null && (isRoundVideoDocument(media.document) ||"),
+    # The clip of a track in the viewer of videos has no date.
+    (PHOTO_VIEWER,
+     "                subtitle = LocaleController.formatDateAudio(newMessageObject.messageOwner.date, false);\n",
+     "                subtitle = org.telegram.pluma.music.PlumaMusicClip.subtitle(newMessageObject); // pluma: whose clip it is\n"
+     "                if (subtitle == null) subtitle = LocaleController.formatDateAudio(newMessageObject.messageOwner.date, false);\n"),
+    # What the app tells of itself.
+    (NOTIFICATIONS_CONTROLLER,
+     "                    if (messageObject.isMediaEmpty()) {\n                        if (!TextUtils.isEmpty(messageObject.messageOwner.message)) {\n                            return replaceSpoilers(messageObject);\n",
+     f"                    if ({_MEDIA}.isMusic(messageObject)) {{ // pluma\n"
+     f"                        return {_MEDIA}.line(messageObject);\n"
+     "                    }\n"
+     "                    if (messageObject.isMediaEmpty()) {\n                        if (!TextUtils.isEmpty(messageObject.messageOwner.message)) {\n                            return replaceSpoilers(messageObject);\n"),
+    (NOTIFICATIONS_CONTROLLER,
+     "                        if (messageObject.isMediaEmpty()) {\n                            if (!shortMessage) {\n",
+     f"                        if ({_MEDIA}.isMusic(messageObject) && !shortMessage) {{ // pluma\n"
+     f"                            msg = LocaleController.formatString(R.string.NotificationMessageText, name, {_MEDIA}.line(messageObject));\n"
+     "                            text[0] = true;\n"
+     "                        } else if (messageObject.isMediaEmpty()) {\n                            if (!shortMessage) {\n"),
+    (NOTIFICATIONS_CONTROLLER,
+     "                        if (messageObject.isMediaEmpty()) {\n                            if (!shortMessage && !TextUtils.isEmpty(messageObject.messageOwner.message)) {\n                                msg = LocaleController.formatString(R.string.NotificationMessageText, name,",
+     f"                        if ({_MEDIA}.isMusic(messageObject) && !shortMessage) {{ // pluma\n"
+     f"                            msg = LocaleController.formatString(R.string.NotificationMessageText, name, {_MEDIA}.line(messageObject));\n"
+     "                            text[0] = true;\n"
+     "                        } else if (messageObject.isMediaEmpty()) {\n                            if (!shortMessage && !TextUtils.isEmpty(messageObject.messageOwner.message)) {\n                                msg = LocaleController.formatString(R.string.NotificationMessageText, name,"),
+    (NOTIFICATIONS_CONTROLLER,
+     "                        if (messageObject.isMediaEmpty()) {\n                            if (!shortMessage && !TextUtils.isEmpty(messageObject.messageOwner.message)) {\n                                msg = LocaleController.formatString(R.string.NotificationMessageGroupText,",
+     f"                        if ({_MEDIA}.isMusic(messageObject) && !shortMessage) {{ // pluma\n"
+     f"                            msg = LocaleController.formatString(R.string.NotificationMessageGroupText, name, getTitle(chat), {_MEDIA}.line(messageObject));\n"
+     "                        } else if (messageObject.isMediaEmpty()) {\n                            if (!shortMessage && !TextUtils.isEmpty(messageObject.messageOwner.message)) {\n                                msg = LocaleController.formatString(R.string.NotificationMessageGroupText,"),
+)
+MUSIC_EDITS = MUSIC_APP_EDITS + MUSIC_CHAT_EDITS
+
+# The one place that decides whether the section is there.
+MUSIC_SWITCH = "config.plumaMusic"
+
+
+def music_app(tree):
+    for rel, old, new in MUSIC_EDITS:
+        tree.replace(rel, old, new)
+
+
+def verify_music_app(tree):
+    for rel, old, new in MUSIC_EDITS:
+        if tree.read(rel).count(new) != 1:
+            line = next((x for x in new.splitlines() if "pluma" in x.lower() or "music" in x), new.splitlines()[0])
+            raise PatchError(f"{rel}: the Music section's {line.strip()!r} is not there")
+    # News and Contacts are a tab only where the section is not.
+    reads = {p.relative_to(tree.root / JAVA).as_posix() for p in (tree.root / JAVA).rglob("*.java")
+             if MUSIC_SWITCH in p.read_text(encoding="utf-8", errors="replace")}
+    if reads != {"pluma/music/PlumaMusic.java"}:
+        raise PatchError(f"{JAVA}: {MUSIC_SWITCH} is read in {sorted(reads)}; PlumaMusic.isAvailable alone reads it")
 
 
 def main(argv=None):
