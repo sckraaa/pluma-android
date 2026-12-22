@@ -4771,8 +4771,9 @@ class MusicTest(unittest.TestCase):
 
     def test_catalog(self):
         files = patch.music_sources()
-        self.assertEqual(set(files), {f"{patch.MUSIC_TREE}/org/telegram/pluma/music/{name}.java" for name in (
-            "PlumaMusic", "PlumaMusicActivity", "PlumaMusicSchema", "TL_plumaMusic")})
+        self.assertEqual({rel.rpartition("/")[0] for rel in files}, {f"{patch.MUSIC_TREE}/org/telegram/pluma/music"})
+        self.assertLessEqual({"PlumaMusic.java", "PlumaMusicActivity.java", "PlumaMusicPlayer.java", "PlumaMusicSchema.java",
+                              "TL_plumaMusic.java"}, {rel.rpartition("/")[2] for rel in files})
         # Gradle compiles the library module's main source set: the catalog lands in it.
         self.assertEqual(patch.MUSIC_TREE, "TMessagesProj/src/main/java")
         strings = patch.music_strings()
@@ -4791,10 +4792,10 @@ class MusicTest(unittest.TestCase):
             patch.verify_music(tree)
             for rel, text in patch.music_sources().items():
                 self.assertEqual(tree.read(rel), text)
-            self.assertIn('    <string name="PlumaMusic">Музыка</string>\n</resources>',
-                          tree.read(f"{patch.RES}/values-ru/strings.xml"))
-            self.assertIn('    <string name="PlumaMusic">Music</string>\n</resources>',
-                          tree.read(f"{patch.RES}/values/strings.xml"))
+            self.assertRegex(tree.read(f"{patch.RES}/values-ru/strings.xml"),
+                             r'(?s)\n    <string name="PlumaMusic">Музыка</string>\n.*</string>\n</resources>\n$')
+            self.assertRegex(tree.read(f"{patch.RES}/values/strings.xml"),
+                             r'(?s)\n    <string name="PlumaMusic">Music</string>\n.*</string>\n</resources>\n$')
             # A second run finds the package there and writes nothing.
             before = {p: p.read_bytes() for p in pathlib.Path(d).rglob("*") if p.is_file()}
             with self.assertRaisesRegex(patch.PatchError, "upstream has the package"):
@@ -4995,6 +4996,111 @@ def tl_id(name, fields, result):
     fields = "".join(f" {n}:{t}" for n, t in fields if not re.fullmatch(r"flags\.\d+\?true", t))
     line = f"{name}{fields} = {result}".replace("<", " ").replace(">", " ").replace("  ", " ").strip()
     return zlib.crc32(line.encode())
+
+
+class MusicAppTest(unittest.TestCase):
+    """The Music section in the app: its place among the tabs, its tracks in the app's player and
+    its rules (tasks 144 to 148 of the server repository)."""
+
+    def tree(self, root):
+        for rel in {rel for rel, _, _ in patch.MUSIC_APP_EDITS}:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("\n".join(old for r, old, _ in patch.MUSIC_APP_EDITS if r == rel), encoding="utf-8")
+        for rel, text in patch.music_sources().items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return patch.Tree(root)
+
+    def test_applies(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            with self.assertRaises(patch.PatchError):
+                patch.verify_music_app(tree)
+            patch.music_app(tree)
+            patch.verify_music_app(tree)
+            # Once: a second run finds its own text, not upstream's.
+            with self.assertRaises(patch.PatchError):
+                patch.music_app(tree)
+
+    def test_upstream_changed(self):
+        for n, (rel, old, _) in enumerate(patch.MUSIC_APP_EDITS):
+            with self.subTest(n), tempfile.TemporaryDirectory() as d:
+                tree = self.tree(pathlib.Path(d))
+                text = tree.read(rel)
+                tree.write(rel, text.replace(old, old[:-2] + "~" + old[-2:], 1))
+                with self.assertRaises(patch.PatchError):
+                    patch.music_app(tree)
+
+    def test_damage(self):
+        for n, (rel, _, new) in enumerate(patch.MUSIC_APP_EDITS):
+            with self.subTest(n), tempfile.TemporaryDirectory() as d:
+                tree = self.tree(pathlib.Path(d))
+                patch.music_app(tree)
+                tree.write(rel, tree.read(rel).replace(new, new[:-2], 1))
+                with self.assertRaises(patch.PatchError):
+                    patch.verify_music_app(tree)
+
+    def test_one_switch(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = self.tree(pathlib.Path(d))
+            patch.music_app(tree)
+            tree.write(patch.CALL_LOG, tree.read(patch.CALL_LOG) + "\nif (getMessagesController().config.plumaMusic.get()) {\n")
+            with self.assertRaisesRegex(patch.PatchError, "PlumaMusic.isAvailable alone reads it"):
+                patch.verify_music_app(tree)
+
+    def test_gate(self):
+        # Without the capability there is no section, whatever the server says; and what the app asks
+        # of the catalog is there.
+        sources = {pathlib.PurePosixPath(rel).name: text for rel, text in patch.music_sources().items()}
+        self.assertIn("return PlumaMusicSchema.CAPABILITY > 0 && MessagesController.getInstance(account).config.plumaMusic.get();",
+                      sources["PlumaMusic.java"])
+        player = sources["PlumaMusicPlayer.java"]
+        used = {m for _, _, new in patch.MUSIC_APP_EDITS for m in re.findall(r"PlumaMusicPlayer\.(\w+)\(", new)}
+        self.assertEqual(used, {"prepare", "prefetch", "isTrack", "requestReference", "coverName", "coverFile", "cover", "line", "isWaiting"})
+        for method in used:
+            self.assertRegex(player, rf"public static [\w.]+ {method}\(")
+
+    def test_kinds_of_home(self):
+        # Every section the server may send has a title (home.Kinds of the server's
+        # app/service/music/internal/home), and a kind it does not know has none.
+        home = patch.music_sources()[f"{patch.MUSIC_TREE}/{patch.MUSIC_PACKAGE}/PlumaMusicHome.java"]
+        titles = dict(re.findall(r'case "([a-z_]+)":\n\s+return R\.string\.(PlumaMusicHome\w+);', home))
+        genres = ("pop", "rock", "alternative", "hiphop", "electronic", "soul", "metal", "folk", "jazz", "classical", "blues",
+                  "reggae", "country", "latin")
+        self.assertEqual(set(titles), {"mix_deeper", "mix_recall", "mix_new", "recent", "stations", "new_albums", "artists",
+                                       "chart_cis", "chart_world", "chart_pluma"} | {f"mix_genre_{g}" for g in genres})
+        self.assertEqual(len(set(titles.values())), len(titles))
+        self.assertRegex(home, r"default:\n\s+return 0;")
+
+    @unittest.skipUnless(shutil.which("javac"), "no JDK")
+    def test_rules_on_jvm(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            sources = patch.music_sources()
+            for name in ("PlumaMusicRules.java", "PlumaMusicPalette.java"):
+                (root / name).write_text(sources[f"{patch.MUSIC_TREE}/{patch.MUSIC_PACKAGE}/{name}"], encoding="utf-8")
+            shutil.copyfile(ROOT / "ci" / "PlumaMusicRulesTest.java", root / "PlumaMusicRulesTest.java")
+            build = subprocess.run(["javac", "-encoding", "UTF-8", "-Xlint:all", "-Werror", "-d", str(root / "out"),
+                                    *(str(p) for p in sorted(root.glob("*.java")))], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run(["java", "-Djava.awt.headless=true", "-cp", str(root / "out"), "org.telegram.pluma.music.PlumaMusicRulesTest"],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertRegex(run.stdout, r"PlumaMusicRulesTest: \d+ checks passed")
+
+    @unittest.skipUnless(UPSTREAM.is_dir(), "needs ./upstream (ci/fetch-upstream.sh)")
+    def test_real_upstream(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for rel in {rel for rel, _, _ in patch.MUSIC_APP_EDITS}:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(UPSTREAM / rel, root / rel)
+            for rel, text in patch.music_sources().items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+            tree = patch.Tree(root)
+            patch.music_app(tree)
+            patch.verify_music_app(tree)
 
 
 class MusicSchemaTest(unittest.TestCase):

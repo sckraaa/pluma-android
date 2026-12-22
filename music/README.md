@@ -9,10 +9,28 @@ fails the build like any file of the app.
 - `java/` goes to `TMessagesProj/src/main/java` as it is. Everything is in the
   package `org.telegram.pluma.music`, which upstream does not have; the patch
   replaces no file of upstream, and the package holds these files alone.
-  - `PlumaMusic.java`: the entry of the section, what the app opens to show it.
-  - `PlumaMusicActivity.java`: its screen, empty for now. Nothing opens it yet;
-    task 145 puts the section in place of News, behind the server's
-    `pluma_music`.
+  - `PlumaMusic.java`: the entry of the section: whether there is one
+    (`pluma_music` of the app config and the capability of the build), its
+    screen for the app's tabs, and the updates that are its own.
+  - Playing: `PlumaMusicPlayer.java` (what the app's player asks of the
+    section, the request for a track's file, the reports to the server),
+    `PlumaMusicMessage.java` (a track as the player takes it),
+    `PlumaMusicQueue.java` (what plays after what), `PlumaMusicRules.java`
+    (what an error means, where a track starts; no Android in it).
+  - The server's answers: `PlumaMusicApi.java`, `PlumaMusicPages.java` (lists
+    given in pages), `PlumaMusicLibrary.java` (the hearts),
+    `PlumaMusicHome.java`, `PlumaMusicSearch.java`.
+  - The screens: `PlumaMusicScreen.java` (what they share),
+    `PlumaMusicActivity.java` (the tab: home, library, search) with
+    `PlumaMusicHeader.java`, `PlumaMusicCollectionActivity.java` (an album, a
+    playlist, a mix, a chart), `PlumaMusicArtistActivity.java`,
+    `PlumaMusicListActivity.java` (a part of the library, the history), and
+    `PlumaMusicActions.java` (the menus, the dialogs, what a tap does).
+  - The views: `PlumaMusicUi.java`, `PlumaMusicItem.java`,
+    `PlumaMusicCells.java`, `PlumaMusicTrackCell.java`,
+    `PlumaMusicShelfCell.java`, `PlumaMusicSquareCard.java`,
+    `PlumaMusicCoverView.java`, `PlumaMusicPalette.java` (the colours of drawn
+    cards by their place: neighbours never share one; no Android in it).
   - `TL_plumaMusic.java`: a class for every constructor and method of
     `pluma_own.tl`.
   - `PlumaMusicSchema.java`: the version of the schema this build declares
@@ -30,6 +48,14 @@ fails the build like any file of the app.
   bundles (`MUSIC_FOLDERS`), and the patch adds them to the `strings.xml` of
   each; the server's `pkg/langpack/own.json` has them in every language of its
   packs.
+
+The edits of the app's own code that call the section are `MUSIC_APP_EDITS` of
+`ci/patch.py` (`MusicAppTest`); `ci/PlumaMusicRulesTest.java` runs the rules and
+the palette on a JVM.
+
+To see the section before the capability is declared, build with
+`CAPABILITY = 1` in the patched tree (never in the repository) against a stand
+whose app config has `"pluma_music": true`.
 
 What the patch checks (`ci/patch.py`, tests in `MusicTest` of
 `ci/patch_test.py`):
