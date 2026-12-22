@@ -45,6 +45,8 @@ final class PlumaMusicNext extends LinearLayout {
     private final Adapter adapter = new Adapter();
     private final ItemTouchHelper touch;
     private ArrayList<MessageObject> next = new ArrayList<>();
+    // The same as the player had it when it was taken.
+    private ArrayList<MessageObject> taken = new ArrayList<>();
     private boolean dragging, touched;
 
     PlumaMusicNext(Context context, int ink, int inverse) {
@@ -134,7 +136,6 @@ final class PlumaMusicNext extends LinearLayout {
         if (dragging) {
             return;
         }
-        final MediaController controller = MediaController.getInstance();
         final boolean section = PlumaMusicPlayer.queue() != null;
         from.setText(PlumaMusicPlayer.source());
         from.setVisibility(from.length() == 0 ? GONE : VISIBLE);
@@ -143,6 +144,14 @@ final class PlumaMusicNext extends LinearLayout {
         paint(repeat, SharedConfig.repeatMode != 0);
         paint(endless, PlumaMusicQueue.isEndless());
         endless.setVisibility(section ? VISIBLE : GONE); // the music of a chat ends where the chat does
+        taken = upcoming();
+        next = new ArrayList<>(taken);
+        adapter.notifyDataSetChanged();
+    }
+
+    // What the player has after the current track, the nearest first.
+    private static ArrayList<MessageObject> upcoming() {
+        final MediaController controller = MediaController.getInstance();
         final ArrayList<MessageObject> order = controller.getPlumaOrder();
         final int place = controller.getPlumaPlace();
         final ArrayList<MessageObject> now = new ArrayList<>();
@@ -154,8 +163,7 @@ final class PlumaMusicNext extends LinearLayout {
                 Collections.reverse(now);
             }
         }
-        next = now;
-        adapter.notifyDataSetChanged();
+        return now;
     }
 
     // The order after a move or a removal, given to the player.
@@ -166,12 +174,17 @@ final class PlumaMusicNext extends LinearLayout {
         if (place < 0 || place >= order.size()) {
             return;
         }
+        // The track may have changed under the finger, and more may have come to the end.
+        final ArrayList<MessageObject> upcoming = upcoming(), after = new ArrayList<>(next);
+        after.retainAll(upcoming);
+        upcoming.removeAll(taken);
+        after.addAll(upcoming);
         final ArrayList<MessageObject> changed = new ArrayList<>();
         if (controller.isPlumaOrderForward()) {
             changed.addAll(order.subList(0, place + 1));
-            changed.addAll(next);
+            changed.addAll(after);
         } else {
-            changed.addAll(next);
+            changed.addAll(after);
             Collections.reverse(changed);
             changed.addAll(order.subList(place, order.size()));
         }
@@ -236,6 +249,7 @@ final class PlumaMusicNext extends LinearLayout {
             holder.itemView.setPressed(false);
             dragging = false;
             apply();
+            view.post(PlumaMusicNext.this::update);
         }
     }
 

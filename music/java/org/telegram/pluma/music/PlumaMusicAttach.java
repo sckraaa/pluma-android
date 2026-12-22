@@ -106,6 +106,7 @@ public final class PlumaMusicAttach extends ChatAttachAlert.AttachAlertLayout im
     // What plays as the sheet opens, with the choice of sending it from its place.
     private TL_plumaMusic.TL_plumaMusicTrack now;
     private PlumaMusicTimecode nowTimecode;
+    private long nowTimecodeOf;
 
     // The timecodes chosen here, by track, and the track whose line is open.
     private final HashMap<Long, Integer> times = new HashMap<>();
@@ -239,7 +240,12 @@ public final class PlumaMusicAttach extends ChatAttachAlert.AttachAlertLayout im
     public void onShow(ChatAttachAlert.AttachAlertLayout previous) {
         final PlumaMusicFile playing = PlumaMusicPlayer.current();
         now = playing == null ? null : playing.track;
-        if (now != null && nowTimecode == null && now.duration > 1) {
+        final long line = now != null && now.duration > 1 ? now.id : 0;
+        if (nowTimecodeOf != line) {
+            nowTimecodeOf = line;
+            nowTimecode = null; // of the track that played before
+        }
+        if (line != 0 && nowTimecode == null) {
             nowTimecode = new PlumaMusicTimecode(getContext(), resourcesProvider, now, PlumaMusicShare.now(now), false, preview, () -> {
             });
             nowTimecode.setPadding(dp(14), 0, dp(14), dp(4));

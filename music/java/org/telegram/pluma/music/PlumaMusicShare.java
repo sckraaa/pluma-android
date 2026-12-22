@@ -30,12 +30,13 @@ public final class PlumaMusicShare {
     }
 
     // Opens the window for a track, an album or a playlist of the section. shown is the fragment
-    // under it, null over the player.
-    static void open(Context context, BaseFragment shown, int account, PlumaMusicItem item, Theme.ResourcesProvider resourcesProvider) {
+    // under it, null over the player. It sends for the selected account, whoever the player plays for.
+    static void open(Context context, BaseFragment shown, PlumaMusicItem item, Theme.ResourcesProvider resourcesProvider) {
         final TLRPC.MessageMedia media = PlumaMusicMedia.of(item, 0);
         if (media == null) {
             return;
         }
+        final int account = UserConfig.selectedAccount;
         final ShareAlert alert = new ShareAlert(context, null, new ArrayList<>(Collections.singletonList(PlumaMusicMessage.of(account, media))),
                 null, null, false, null, null, false, false, false, null, resourcesProvider) {
             @Override

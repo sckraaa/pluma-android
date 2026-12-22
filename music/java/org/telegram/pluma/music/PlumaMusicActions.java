@@ -38,16 +38,19 @@ import java.util.List;
 // the playlists.
 final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
     private final BaseFragment screen;
+    private final int account;
     // The player lies over the screen: its menus are over it, and it goes when a page opens.
     private final ViewGroup over;
     private final Runnable leave;
 
     // screen is one of the section, or a chat that has something of it.
     PlumaMusicActions(BaseFragment screen) {
-        this(screen, null, null);
+        this(screen, screen.getCurrentAccount(), null, null);
     }
 
-    PlumaMusicActions(BaseFragment screen, ViewGroup over, Runnable leave) {
+    // The music of an account goes on when another is selected: the player acts for the one it plays for.
+    PlumaMusicActions(BaseFragment screen, int account, ViewGroup over, Runnable leave) {
+        this.account = account;
         this.screen = screen;
         this.over = over;
         this.leave = leave;
@@ -81,7 +84,7 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
     }
 
     private int account() {
-        return screen.getCurrentAccount();
+        return account;
     }
 
     private PlumaMusicLibrary library() {
@@ -275,7 +278,7 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
 
     // Sending to chats, by the app's own window.
     void share(PlumaMusicItem item) {
-        PlumaMusicShare.open(screen.getContext(), over == null ? screen : null, account(), item, screen.getResourceProvider());
+        PlumaMusicShare.open(screen.getContext(), over == null ? screen : null, item, screen.getResourceProvider());
     }
 
     // Keeping tracks on the device, or taking them off it.

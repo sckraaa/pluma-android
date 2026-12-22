@@ -411,7 +411,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
     }
 
     private PlumaMusicActions actions() {
-        return new PlumaMusicActions(LaunchActivity.getSafeLastFragment(), container, this::dismiss);
+        return new PlumaMusicActions(LaunchActivity.getSafeLastFragment(), account, container, this::dismiss);
     }
 
     private void showMenu(View anchor) {
@@ -428,7 +428,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
     }
 
     private void share() {
-        PlumaMusicShare.open(getContext(), null, account, PlumaMusicItem.of(track), resourcesProvider);
+        PlumaMusicShare.open(getContext(), null, PlumaMusicItem.of(track), resourcesProvider);
     }
 
     // --- The panes ---

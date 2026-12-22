@@ -10,12 +10,15 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.DispatchQueue;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.Components.BulletinFactory;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -109,6 +112,7 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
     private final LinkedHashMap<Long, Entry> entries = new LinkedHashMap<>();
     private final HashMap<String, Collection> collections = new HashMap<>();
     private final ArrayList<Listener> listeners = new ArrayList<>();
+    private long limit; // in bytes, 0 for none
     private boolean stopped;
 
     private static File folder(long user) {
@@ -167,17 +171,19 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         return entry == null ? 0 : entry.progress;
     }
 
-    // The state of several tracks as of one: all of them are here, some are on their way, or neither.
+    // The state of several tracks as of one: all of them that can be are here, some are on their way,
+    // or neither.
     State stateOf(List<TL_plumaMusic.TL_plumaMusicTrack> tracks) {
-        boolean all = !tracks.isEmpty();
+        boolean all = true, any = false;
         for (TL_plumaMusic.TL_plumaMusicTrack track : tracks) {
             final State state = stateOf(track.id);
             if (state == State.WAITING || state == State.LOADING) {
                 return State.LOADING;
             }
+            any |= state == State.DONE;
             all &= state == State.DONE || state == State.NONE && track.unavailable;
         }
-        return all ? State.DONE : State.NONE;
+        return all && any ? State.DONE : State.NONE;
     }
 
     // The file of a track, null when it is not on the device.
@@ -230,6 +236,42 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
             size += entry.state == State.DONE ? entry.size : 0;
         }
         return size;
+    }
+
+    long limit() {
+        return limit;
+    }
+
+    // What is here already stays: the limit is for what is downloaded from now on.
+    void setLimit(long bytes) {
+        if (limit != bytes) {
+            limit = bytes;
+            write();
+            changed();
+        }
+    }
+
+    // What is here and what is being loaded besides the entry.
+    private boolean fits(Entry entry, long size) {
+        long taken = size() + size;
+        for (Entry other : entries.values()) {
+            if (other != entry && other.state == State.LOADING && other.file != null) {
+                taken += other.file.getDocument().size;
+            }
+        }
+        return limit == 0 || taken <= limit;
+    }
+
+    // Nothing more fits: the rest would only say the same. The files on their way still come.
+    private void full() {
+        for (Entry entry : entries.values()) {
+            if (entry.state == State.WAITING || entry.state == State.LOADING && entry.file == null) {
+                entry.state = State.FAILED;
+            }
+        }
+        write();
+        changed();
+        BulletinFactory.global().createErrorBulletin(LocaleController.getString(R.string.PlumaMusicDownloadLimit)).show();
     }
 
     private static String key(boolean album, long id) {
@@ -341,6 +383,11 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
     }
 
     private void load(Entry entry, TLRPC.Document document) {
+        if (!fits(entry, document.size)) {
+            entry.file = null;
+            full();
+            return;
+        }
         entry.file = PlumaMusicFile.of(PlumaMusicMessage.of(account, entry.track));
         entry.file.setDocument(document);
         entry.loading = FileLoader.getAttachFileName(document);
@@ -486,6 +533,7 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
                         .put("source", write(collection.source)).put("tracks", new JSONArray(collection.tracks)));
             }
             index.put("collections", lists);
+            index.put("limit", limit);
         } catch (JSONException e) {
             FileLog.e(e);
             return;
@@ -528,6 +576,7 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
                 read += n;
             }
             final JSONObject index = new JSONObject(new String(bytes, 0, read, StandardCharsets.UTF_8));
+            limit = index.optLong("limit");
             final JSONArray tracks = index.getJSONArray("tracks");
             for (int i = 0; i < tracks.length(); i++) {
                 final JSONObject saved = tracks.getJSONObject(i);

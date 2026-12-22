@@ -6,6 +6,7 @@ import android.view.View;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.AlertDialog;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 
@@ -17,7 +18,9 @@ import java.util.List;
 // playlists that were downloaded as a whole and every track. It needs no network. The library and
 // "Data and Storage" lead here.
 public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements PlumaMusicDownloads.Listener {
-    private static final int REMOVE_ALL = 1;
+    private static final int REMOVE_ALL = 1, LIMIT = 2;
+    private static final long GIGABYTE = 1024L * 1024 * 1024;
+    private static final long[] LIMITS = {0, GIGABYTE, 5 * GIGABYTE, 10 * GIGABYTE, 50 * GIGABYTE};
 
     private PlumaMusicCells.StateView state;
     private PlumaMusicCells.PlayButtons buttons;
@@ -79,6 +82,7 @@ public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements Plu
         coming = downloads().list(false);
         if (done.isEmpty() && coming.isEmpty()) {
             items.add(UItem.asCustom(state.empty(R.drawable.msg_download, string(R.string.PlumaMusicEmpty), string(R.string.PlumaMusicDownloadsEmptyText))));
+            items.add(UItem.asButton(LIMIT, string(R.string.PlumaMusicDownloadsLimit), limitText(downloads().limit())));
             return;
         }
         if (!done.isEmpty()) {
@@ -108,8 +112,21 @@ public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements Plu
                         anchor -> actions.trackMenu(entry.track, anchor, null)));
             }
         }
+        items.add(UItem.asButton(LIMIT, string(R.string.PlumaMusicDownloadsLimit), limitText(downloads().limit())));
         items.add(PlumaMusicCells.LineCell.Factory.of(REMOVE_ALL, R.drawable.msg_delete, string(R.string.PlumaMusicRemoveAllDownloads), false, false, true).red());
         items.add(UItem.asShadow(string(R.string.PlumaMusicDownloadedMusicText)));
+    }
+
+    private static String limitText(long limit) {
+        return limit == 0 ? string(R.string.PlumaMusicNoLimit) : AndroidUtilities.formatFileSize(limit, true, false);
+    }
+
+    private void chooseLimit(View row) {
+        final ItemOptions options = ItemOptions.makeOptions(this, row);
+        for (long limit : LIMITS) {
+            options.addChecked(limit == downloads().limit(), limitText(limit), () -> downloads().setLimit(limit));
+        }
+        options.show();
     }
 
     private String status(PlumaMusicDownloads.Entry entry) {
@@ -139,6 +156,8 @@ public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements Plu
             }
         } else if (row.object instanceof PlumaMusicItem) {
             actions.onItemClick((PlumaMusicItem) row.object);
+        } else if (row.id == LIMIT) {
+            chooseLimit(view);
         } else if (row.id == REMOVE_ALL) {
             final AlertDialog dialog = new AlertDialog.Builder(getContext(), resourceProvider)
                     .setTitle(string(R.string.PlumaMusicRemoveAllDownloads))
