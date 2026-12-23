@@ -15276,23 +15276,8 @@ MUSIC_APP_EDITS = (
     (AUDIO_PLAYER,
      "            if (messageObject.eventId != 0 || messageObject.getId() <= -2000000000) {\n",
      f"            if (messageObject.eventId != 0 || messageObject.getId() <= -2000000000 || {_PLAYER}.isTrack(messageObject)) {{ // pluma\n"),
-    (AUDIO_PLAYER,
-     "            String author = messageObject.getMusicAuthor();\n",
-     f"            String author = {_PLAYER}.line(messageObject, messageObject.getMusicAuthor()); // pluma\n"),
-    (CONTEXT_VIEW,
-     "            if (lastMessageObject != messageObject || prevStyle != STYLE_AUDIO_PLAYER) {\n"
-     "                lastMessageObject = messageObject;\n",
-     f"            final boolean plumaWaits = {_PLAYER}.isWaiting(messageObject);\n"
-     "            if (lastMessageObject != messageObject || prevStyle != STYLE_AUDIO_PLAYER || lastPlumaWaits != plumaWaits) {\n"
-     "                lastPlumaWaits = plumaWaits;\n"
-     "                lastMessageObject = messageObject;\n"),
-    (CONTEXT_VIEW,
-     '                    stringBuilder = new SpannableStringBuilder(String.format("%s - %s", messageObject.getMusicAuthor(), messageObject.getMusicTitle()));\n',
-     f'                    stringBuilder = new SpannableStringBuilder(String.format("%s - %s", messageObject.getMusicAuthor(), {_PLAYER}.line(messageObject, messageObject.getMusicTitle()))); // pluma\n'),
     (CONTEXT_VIEW,
      "    private void checkPlayer(boolean create) {\n",
-     "    private boolean lastPlumaWaits; // pluma: a track of the Music section waited for its file\n"
-     "\n"
      "    // pluma: the screens of the Music section show the music that plays in a bar of their own\n"
      "    protected boolean isShownElsewhere(MessageObject playing) {\n"
      "        return false;\n"
@@ -15416,6 +15401,11 @@ MUSIC_PLAYBACK_METHODS = (
     "\n"
     "    public int getPlumaPlace() {\n"
     "        return currentPlaylistNum;\n"
+    "    }\n"
+    "\n"
+    "    // pluma: what plays the music now: the screen of the player gives it a surface for a clip.\n"
+    "    public VideoPlayer getPlumaPlayer() {\n"
+    "        return playingMessageObject != null && playingMessageObject.isMusic() ? audioPlayer : null;\n"
     "    }\n"
     "\n"
     "    // pluma: a track of that order plays now.\n"
@@ -16104,11 +16094,6 @@ MUSIC_CHAT_EDITS = (
      "            return false;\n"
      "        }\n"
      "        if (media != null && message.rich_message == null && (isRoundVideoDocument(media.document) ||"),
-    # The clip of a track in the viewer of videos has no date.
-    (PHOTO_VIEWER,
-     "                subtitle = LocaleController.formatDateAudio(newMessageObject.messageOwner.date, false);\n",
-     "                subtitle = org.telegram.pluma.music.PlumaMusicClip.subtitle(newMessageObject); // pluma: whose clip it is\n"
-     "                if (subtitle == null) subtitle = LocaleController.formatDateAudio(newMessageObject.messageOwner.date, false);\n"),
     # What the app tells of itself.
     (NOTIFICATIONS_CONTROLLER,
      "                    if (messageObject.isMediaEmpty()) {\n                        if (!TextUtils.isEmpty(messageObject.messageOwner.message)) {\n                            return replaceSpoilers(messageObject);\n",

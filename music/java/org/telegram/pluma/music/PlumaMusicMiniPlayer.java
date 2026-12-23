@@ -64,7 +64,13 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
                 .setPadding(dp(SHADOW)));
 
         bar = new FrameLayout(context);
-        bar.setOnClickListener(v -> PlumaMusicPlayerSheet.create(context, resourcesProvider).show());
+        bar.setOnClickListener(PlumaMusicUi.felt(v -> {
+            if (message == null) {
+                resume();
+            } else {
+                PlumaMusicPlayerSheet.create(context, resourcesProvider).show();
+            }
+        }));
         addView(bar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, HEIGHT));
 
         cover = new PlumaMusicCoverView(context, resourcesProvider);
@@ -83,7 +89,11 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
         playGlyph = new PlumaMusicGlyph(PlumaMusicGlyph.Kind.PLAY, 24, 0);
         nextGlyph = new PlumaMusicGlyph(PlumaMusicGlyph.Kind.NEXT, 28, 0);
         play = button(context, playGlyph, v -> toggle());
-        next = button(context, nextGlyph, v -> MediaController.getInstance().playNextMessage());
+        next = button(context, nextGlyph, v -> {
+            if (message != null) {
+                MediaController.getInstance().playNextMessage();
+            }
+        });
         next.setContentDescription(LocaleController.getString(R.string.Next));
         bar.addView(play, PlumaMusicUi.at(48, 48, true, Gravity.CENTER_VERTICAL, 0, 0, 56, 0));
         bar.addView(next, PlumaMusicUi.at(48, 48, true, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
@@ -97,7 +107,7 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
         final ImageView button = new ImageView(context);
         button.setScaleType(ImageView.ScaleType.CENTER);
         button.setImageDrawable(glyph);
-        button.setOnClickListener(listener);
+        button.setOnClickListener(PlumaMusicUi.felt(listener));
         ScaleStateListAnimator.apply(button, 0.1f, 1.5f);
         return button;
     }
@@ -132,7 +142,11 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
 
     private void toggle() {
         final MediaController controller = MediaController.getInstance();
-        if (message == null || controller.isDownloadingCurrentMessage()) {
+        if (message == null) {
+            resume();
+            return;
+        }
+        if ( controller.isDownloadingCurrentMessage()) {
             return;
         }
         if (controller.isMessagePaused()) {
@@ -142,27 +156,50 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
         }
     }
 
+    // Where the listening stopped, on this device or on another one of the user's.
+    private PlumaMusicPlace place() {
+        return PlumaMusicPlace.getInstance(UserConfig.selectedAccount);
+    }
+
+    private void resume() {
+        place().resume(LocaleController.getString(R.string.PlumaMusicHomeRecent));
+    }
+
+    private final Runnable placed = () -> update(true);
+    private PlumaMusicPlace observed;
+    private long shownTrack;
+
     private void update(boolean animated) {
         final MediaController controller = MediaController.getInstance();
         final MessageObject playing = controller.getPlayingMessageObject();
         if (!isFor(playing)) {
             message = null;
-            show(false, animated);
+            final TL_plumaMusic.TL_plumaMusicTrack kept = playing == null ? place().track() : null;
+            if (kept == null) {
+                show(false, animated);
+                return;
+            }
+            setTrack(kept, animated);
+            play.setImageDrawable(playGlyph);
+            playGlyph.setPlaying(false, animated);
+            next.setVisibility(GONE);
+            play.setTranslationX(LocaleController.isRTL ? -dp(48) : dp(48));
+            show(true, animated);
             return;
         }
+        next.setVisibility(VISIBLE);
+        play.setTranslationX(0);
         final PlumaMusicFile file = PlumaMusicFile.of(playing);
         if (file != null) {
-            if (message != playing) {
-                cover.set(file.track, COVER, 6);
-            }
+            setTrack(file.track, animated);
         } else {
+            shownTrack = 0;
             cover.set(playing, COVER, 6); // the picture inside of a file is known once it plays
+            PlumaMusicUi.change(title, playing.getMusicTitle(), animated && message != playing);
+            PlumaMusicUi.change(performer, playing.getMusicAuthor(), animated && message != playing);
+            bar.setContentDescription(playing.getMusicTitle() + ", " + playing.getMusicAuthor());
         }
         message = playing;
-        final String name = playing.getMusicTitle(), author = playing.getMusicAuthor();
-        title.setText(file == null ? name : PlumaMusicUi.title(file.track, resourcesProvider));
-        performer.setText(PlumaMusicPlayer.line(playing, author));
-        bar.setContentDescription(name + ", " + performer.getText());
 
         final boolean plays = !controller.isMessagePaused();
         final boolean waits = controller.isDownloadingCurrentMessage();
@@ -173,6 +210,16 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
         playGlyph.setPlaying(plays, animated && shown && !waited);
         play.setContentDescription(LocaleController.getString(plays ? R.string.AccActionPause : R.string.AccActionPlay));
         show(true, animated);
+    }
+
+    private void setTrack(TL_plumaMusic.TL_plumaMusicTrack track, boolean animated) {
+        if (shownTrack != track.id) {
+            cover.set(track, COVER, 6);
+        }
+        PlumaMusicUi.change(title, PlumaMusicUi.title(track, resourcesProvider), animated && shown && shownTrack != track.id);
+        PlumaMusicUi.change(performer, track.performer, animated && shown && shownTrack != track.id);
+        bar.setContentDescription(track.title + ", " + track.performer);
+        shownTrack = track.id;
     }
 
     private void show(boolean show, boolean animated) {
@@ -213,12 +260,17 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
                 NotificationCenter.getInstance(account).addObserver(this, event);
             }
         }
+        observed = place();
+        observed.addListener(placed);
         update(false);
     }
 
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        if (observed != null) {
+            observed.removeListener(placed);
+        }
         for (int account = 0; account < UserConfig.MAX_ACCOUNT_COUNT; account++) {
             for (int event : EVENTS) {
                 NotificationCenter.getInstance(account).removeObserver(this, event);

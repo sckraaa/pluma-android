@@ -16,11 +16,13 @@ fails the build like any file of the app.
     section, the request for a track's file, the reports to the server),
     `PlumaMusicFile.java` (the file of a track in a message, of the queue or of a
     chat), `PlumaMusicMessage.java` (a message that is in no chat),
-    `PlumaMusicQueue.java` (what plays after what), `PlumaMusicRules.java`
+    `PlumaMusicQueue.java` (what plays after what), `PlumaMusicPlace.java`
+    (where the listening stopped, kept on the device and on the server), `PlumaMusicRules.java`
     (what an error means, where a track starts; no Android in it).
   - The server's answers: `PlumaMusicApi.java`, `PlumaMusicPages.java` (lists
     given in pages), `PlumaMusicLibrary.java` (the hearts),
-    `PlumaMusicHome.java`, `PlumaMusicSearch.java`.
+    `PlumaMusicHome.java`, `PlumaMusicSearch.java`, `PlumaMusicCovers.java`
+    (pictures the server finds after its answer).
   - In a message: `PlumaMusicMedia.java` (what a track, an album and a playlist
     are to the app and to the server, and how they are told in a line),
     `PlumaMusicBubble.java` (the line of a track), `PlumaMusicChat.java` (the
@@ -31,19 +33,23 @@ fails the build like any file of the app.
     paperclip).
   - The player: `PlumaMusicPlayerSheet.java`, `PlumaMusicLyrics.java`,
     `PlumaMusicNext.java` (the queue), `PlumaMusicGlyph.java`,
-    `PlumaMusicClip.java`.
+    `PlumaMusicStage.java` (the picture: the cover or the clip in its place),
+    `PlumaMusicSkip.java` (a double tap at its side), `PlumaMusicClip.java`,
+    `PlumaMusicClipSwitch.java`, `PlumaMusicClipControls.java` (over the whole
+    screen), `PlumaMusicDownloadSign.java`.
   - Others: `PlumaMusicListening.java`. The device:
     `PlumaMusicDownloads.java`, `PlumaMusicDownloadsActivity.java`.
   - The screens: `PlumaMusicScreen.java` (what they share),
     `PlumaMusicActivity.java` (the tab: home, library, search) with
-    `PlumaMusicHeader.java`, `PlumaMusicCollectionActivity.java` (an album, a
+    `PlumaMusicHeader.java` and `PlumaMusicBar.java` (the way around it, at the
+    side of the screen), `PlumaMusicCollectionActivity.java` (an album, a
     playlist, a mix, a chart), `PlumaMusicArtistActivity.java`,
     `PlumaMusicListActivity.java` (a part of the library, the history), and
     `PlumaMusicActions.java` (the menus, the dialogs, what a tap does).
   - The views: `PlumaMusicUi.java`, `PlumaMusicItem.java`,
     `PlumaMusicCells.java`, `PlumaMusicTrackCell.java`,
     `PlumaMusicShelfCell.java`, `PlumaMusicSquareCard.java`,
-    `PlumaMusicCoverView.java`, `PlumaMusicPalette.java` (the colours of drawn
+    `PlumaMusicCoverView.java`, `PlumaMusicSkeleton.java` (what is coming), `PlumaMusicPalette.java` (the colours of drawn
     cards by their place: neighbours never share one; no Android in it).
   - `TL_plumaMusic.java`: a class for every constructor and method of
     `pluma_own.tl`.

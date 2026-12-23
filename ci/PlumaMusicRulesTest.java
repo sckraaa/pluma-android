@@ -14,6 +14,8 @@ public final class PlumaMusicRulesTest {
         lyrics();
         queue();
         colours();
+        sizes();
+        places();
         titles();
         System.out.println("PlumaMusicRulesTest: " + checks + " checks passed");
     }
@@ -86,6 +88,23 @@ public final class PlumaMusicRulesTest {
         check(Arrays.equals(PlumaMusicRules.insertNext(3, 2, 1), new int[]{0, 1, 2, 3}), "at the end");
         check(Arrays.equals(PlumaMusicRules.insertNext(2, -1, 1), new int[]{2, 0, 1}), "before all, with none current");
         check(PlumaMusicRules.needsMore(7, 10) && !PlumaMusicRules.needsMore(6, 10) && !PlumaMusicRules.needsMore(-1, 10), "near the end");
+    }
+
+    // No more than three digits, and gigabytes from a hundred megabytes on.
+    private static void sizes() {
+        final long mega = 1 << 20;
+        final String[] sizes = {"0 MB", "7.4 MB", "8 MB", "42.7 MB", "99 MB", "0.1 GB", "0.15 GB", "1 GB", "12.5 GB", "128 GB"};
+        final double[] of = {0, 7.4, 8, 42.7, 99, 102.4, 153.6, 1024, 12800, 131072};
+        for (int i = 0; i < of.length; i++) {
+            check(sizes[i].equals(PlumaMusicRules.size((long) (of[i] * mega))), "size " + of[i] + ": " + PlumaMusicRules.size((long) (of[i] * mega)));
+        }
+    }
+
+    private static void places() {
+        check(PlumaMusicRules.takeOver(42, 180) == 42 && PlumaMusicRules.takeOver(42, 0) == 42, "the same second");
+        check(PlumaMusicRules.takeOver(200, 180) == 0 && PlumaMusicRules.takeOver(179, 180) == 0, "a second the clip does not have");
+        check(PlumaMusicRules.jump(60_000, 5, 180_000) == 65_000 && PlumaMusicRules.jump(60_000, -5, 180_000) == 55_000, "a jump");
+        check(PlumaMusicRules.jump(2_000, -5, 180_000) == 0 && PlumaMusicRules.jump(178_000, 5, 180_000) == 179_000, "a jump over an end");
     }
 
     private static void colours() {

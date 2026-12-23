@@ -122,11 +122,16 @@ final class PlumaMusicShelfCell extends FrameLayout {
         }
     }
 
+    // The colour its cards were drawn with: another theme draws them anew.
+    private int ink;
+
     void set(Content content, Delegate delegate) {
         this.delegate = delegate;
         final boolean another = this.content == null || !this.content.key.equals(content.key);
-        if (this.content != content) {
+        final int ink = PlumaMusicUi.text(resourcesProvider);
+        if (this.content != content || this.ink != ink) {
             this.content = content;
+            this.ink = ink;
             adapter.notifyDataSetChanged();
             requestLayout();
         }
@@ -244,6 +249,7 @@ final class PlumaMusicShelfCell extends FrameLayout {
             title = PlumaMusicUi.textView(context, 14, false, 1);
             title.setGravity(Gravity.CENTER);
             addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 20, 4, 7, 4, 0));
+            org.telegram.ui.Components.ScaleStateListAnimator.apply(this, 0.05f, 1.4f);
         }
 
         void set(PlumaMusicItem item) {
@@ -348,6 +354,10 @@ final class PlumaMusicShelfCell extends FrameLayout {
             menu.setBackground(Theme.createSelectorDrawable(0x26000000, Theme.RIPPLE_MASK_CIRCLE_20DP));
             PlumaMusicUi.tint(menu, INK);
             card.addView(menu, PlumaMusicUi.at(44, 44, false, Gravity.BOTTOM, 118, 0, 0, 17));
+            for (ImageView button : new ImageView[]{play, shuffle, menu}) {
+                org.telegram.ui.Components.ScaleStateListAnimator.apply(button, 0.12f, 1.8f);
+            }
+            org.telegram.ui.Components.ScaleStateListAnimator.apply(this, 0.03f, 1.3f);
         }
 
         void set(PlumaMusicItem item) {

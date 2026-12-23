@@ -8,6 +8,10 @@ import org.telegram.messenger.UserConfig;
 
 import java.util.ArrayList;
 import java.util.List;
+import android.os.SystemClock;
+import org.telegram.messenger.Utilities;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 // What is being searched for: the query as it is typed, its completions, what each tab of the
 // results has found, and the queries of before. The screen draws it.
@@ -26,10 +30,12 @@ final class PlumaMusicSearch {
     // What a tab has: null fields until it is asked for.
     static final class Found {
         final ArrayList<TL_plumaMusic.TL_plumaMusicTrack> tracks = new ArrayList<>();
-        final ArrayList<PlumaMusicItem> albums = new ArrayList<>(), artists = new ArrayList<>(), playlists = new ArrayList<>();
+        ArrayList<PlumaMusicItem> albums = new ArrayList<>();
+        final ArrayList<PlumaMusicItem> artists = new ArrayList<>(), playlists = new ArrayList<>();
         PlumaMusicPages pages;
         boolean loaded;
         String error;
+        long askedAt;
 
         boolean isEmpty() {
             return tracks.isEmpty() && albums.isEmpty() && artists.isEmpty() && playlists.isEmpty();
@@ -37,17 +43,40 @@ final class PlumaMusicSearch {
     }
 
     private final int account;
-    private final Runnable changed;
+    // true when an answer the user waited for has come.
+    private final Utilities.Callback<Boolean> changed;
     private String typed = "";
     private String query = "";
     private int tab;
     private Found[] found = new Found[TABS];
     private List<String> suggestions = new ArrayList<>();
-    private int suggestRequest;
+    private int suggestRequest, hintRequest;
+    private List<PlumaMusicItem> hints = new ArrayList<>();
+
+    // What was found not long ago, by the account, the query and the tab: it is shown at once again.
+    private static final long FRESH_MS = 15 * 60 * 1000;
+    private static final int MOST_KEPT = 60;
+
+    private static <V> LinkedHashMap<String, V> kept() {
+        return new LinkedHashMap<String, V>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
+                return size() > MOST_KEPT;
+            }
+        };
+    }
+
+    private static final LinkedHashMap<String, Found> keptFound = kept();
+    private static final LinkedHashMap<String, List<PlumaMusicItem>> keptHints = kept();
+    private static final LinkedHashMap<String, List<String>> keptSuggestions = kept();
+
+    private String key(String text) {
+        return UserConfig.getInstance(account).getClientUserId() + " " + tab + " " + text.toLowerCase();
+    }
     private final Runnable suggest = this::askSuggestions;
     private final Runnable search = this::start;
 
-    PlumaMusicSearch(int account, Runnable changed) {
+    PlumaMusicSearch(int account, Utilities.Callback<Boolean> changed) {
         this.account = account;
         this.changed = changed;
     }
@@ -63,16 +92,25 @@ final class PlumaMusicSearch {
         AndroidUtilities.cancelRunOnUIThread(suggest);
         AndroidUtilities.cancelRunOnUIThread(search);
         PlumaMusicApi.cancel(account, suggestRequest);
-        suggestRequest = 0;
+        PlumaMusicApi.cancel(account, hintRequest);
+        suggestRequest = hintRequest = 0;
         if (now.isEmpty()) {
             suggestions = new ArrayList<>();
+            hints = new ArrayList<>();
             query = "";
             found = new Found[TABS];
         } else {
-            AndroidUtilities.runOnUIThread(suggest, SUGGEST_AFTER_MS);
+            final List<PlumaMusicItem> known = keptHints.get(now.toLowerCase());
+            final List<String> knownLines = keptSuggestions.get(now.toLowerCase());
+            if (known != null && knownLines != null) {
+                hints = known;
+                suggestions = knownLines;
+            } else {
+                AndroidUtilities.runOnUIThread(suggest, SUGGEST_AFTER_MS);
+            }
             AndroidUtilities.runOnUIThread(search, SEARCH_AFTER_MS);
         }
-        changed.run();
+        changed.run(false);
     }
 
     // The user asks for it now: with the key of the keyboard, or by a line under the field.
@@ -92,8 +130,12 @@ final class PlumaMusicSearch {
         AndroidUtilities.cancelRunOnUIThread(suggest);
         AndroidUtilities.cancelRunOnUIThread(search);
         PlumaMusicApi.cancel(account, suggestRequest);
-        suggestRequest = 0;
+        PlumaMusicApi.cancel(account, hintRequest);
+        suggestRequest = hintRequest = 0;
+        stopped = true;
     }
+
+    private boolean stopped;
 
     private void askSuggestions() {
         final TL_plumaMusic.TL_getSuggestions method = new TL_plumaMusic.TL_getSuggestions();
@@ -102,9 +144,33 @@ final class PlumaMusicSearch {
         suggestRequest = PlumaMusicApi.send(account, method, (result, error) -> {
             suggestRequest = 0;
             // Without completions the search goes on: its own answer says whether the music is away.
+            if (result != null) {
+                keptSuggestions.put(asked.toLowerCase(), result.values);
+            }
             if (result != null && asked.equals(typed)) {
                 suggestions = result.values;
-                changed.run();
+                changed.run(false);
+            }
+        });
+        final TL_plumaMusic.TL_getHints known = new TL_plumaMusic.TL_getHints();
+        known.q = typed;
+        hintRequest = PlumaMusicApi.send(account, known, (result, error) -> {
+            hintRequest = 0;
+            if (!(result instanceof TL_plumaMusic.TL_items)) {
+                return;
+            }
+            final TL_plumaMusic.TL_items items = (TL_plumaMusic.TL_items) result;
+            final ArrayList<PlumaMusicItem> found = new ArrayList<>();
+            for (TL_plumaMusic.TL_plumaMusicArtist artist : items.artists) {
+                found.add(PlumaMusicItem.of(artist));
+            }
+            for (TL_plumaMusic.TL_plumaMusicTrack track : items.tracks) {
+                found.add(PlumaMusicItem.of(track));
+            }
+            keptHints.put(asked.toLowerCase(), found);
+            if (asked.equals(typed)) {
+                hints = found;
+                changed.run(false);
             }
         });
     }
@@ -112,16 +178,28 @@ final class PlumaMusicSearch {
     private void start() {
         query = typed;
         found = new Found[TABS];
-        load();
-        changed.run();
+        open();
     }
 
     void select(int tab) {
         this.tab = tab;
         if (!query.isEmpty() && found[tab] == null) {
-            load();
+            open();
+        } else {
+            changed.run(isAnswered());
         }
-        changed.run();
+    }
+
+    // The tab for the first time: from what was found before, or from the server.
+    private void open() {
+        final Found known = keptFound.get(key(query));
+        if (known != null && known.loaded && SystemClock.elapsedRealtime() - known.askedAt < FRESH_MS) {
+            found[tab] = known;
+            changed.run(true);
+        } else {
+            load();
+            changed.run(false);
+        }
     }
 
     // The first page of the tab, or the next one.
@@ -136,10 +214,16 @@ final class PlumaMusicSearch {
             return; // the other tabs have the rest
         }
         of.error = null;
+        final boolean first = !of.loaded;
+        final String key = key(query), asking = query;
         of.pages.load(account, (items, error) -> {
             of.error = error;
             if (items != null) {
                 of.loaded = true;
+                if (first) {
+                    of.askedAt = SystemClock.elapsedRealtime();
+                    keptFound.put(key, of);
+                }
                 of.tracks.addAll(items.tracks);
                 for (TL_plumaMusic.TL_plumaMusicAlbum album : items.albums) {
                     of.albums.add(PlumaMusicItem.of(album));
@@ -151,8 +235,74 @@ final class PlumaMusicSearch {
                     of.playlists.add(PlumaMusicItem.of(playlist).in(PlumaMusicPalette.ROW_PLAYLISTS, of.playlists.size()));
                 }
             }
-            changed.run();
+            if (first && items != null) {
+                complete(of, asking, asked, 0);
+            }
+            changed.run(first && found[asked] == of && tab == asked);
         });
+    }
+
+    // The server finds the pictures of what it has just met after it has answered: the answer is read
+    // again until those of the artists and the albums are there (for tracks see PlumaMusicCovers).
+    private static final long[] COMPLETE_AFTER_MS = {1500, 3000, 6000, 12000};
+
+    private void complete(Found of, String asked, int kind, int attempt) {
+        if (attempt >= COMPLETE_AFTER_MS.length || isComplete(of)) {
+            return;
+        }
+        AndroidUtilities.runOnUIThread(() -> {
+            if (stopped || !asked.equals(query)) {
+                return;
+            }
+            PlumaMusicPages.search(asked, filter(kind), kind == ALL ? FEW : PlumaMusicApi.PAGE).load(account, (items, error) -> {
+                if (items != null && fill(of, items) && !stopped) {
+                    changed.run(false);
+                }
+                complete(of, asked, kind, attempt + 1);
+            });
+        }, COMPLETE_AFTER_MS[attempt]);
+    }
+
+    private static boolean isComplete(Found of) {
+        for (PlumaMusicItem artist : of.artists) {
+            if (artist.cover == null) {
+                return false;
+            }
+        }
+        for (PlumaMusicItem album : of.albums) {
+            if (album.cover == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Takes the pictures of a later answer for what had none.
+    private static boolean fill(Found of, TL_plumaMusic.TL_items items) {
+        boolean filled = false;
+        for (TL_plumaMusic.TL_plumaMusicArtist artist : items.artists) {
+            filled |= fill(of.artists, PlumaMusicItem.of(artist));
+        }
+        final ArrayList<PlumaMusicItem> albums = new ArrayList<>(of.albums);
+        boolean covers = false;
+        for (TL_plumaMusic.TL_plumaMusicAlbum album : items.albums) {
+            covers |= fill(albums, PlumaMusicItem.of(album));
+        }
+        if (covers) {
+            of.albums = albums; // the shelf of albums is another one then
+        }
+        return filled || covers;
+    }
+
+    private static boolean fill(ArrayList<PlumaMusicItem> shown, PlumaMusicItem better) {
+        boolean filled = false;
+        for (int i = 0; i < shown.size() && better.cover != null; i++) {
+            if (shown.get(i).id == better.id && shown.get(i).cover == null) {
+                shown.set(i, better);
+                filled = true;
+            }
+        }
+        return filled;
     }
 
     private static TL_plumaMusic.PlumaMusicFilter filter(int tab) {
@@ -195,6 +345,14 @@ final class PlumaMusicSearch {
         return found[tab];
     }
 
+    String getTyped() {
+        return typed;
+    }
+
+    List<PlumaMusicItem> getHints() {
+        return hints;
+    }
+
     List<String> getSuggestions() {
         return suggestions;
     }
@@ -233,6 +391,6 @@ final class PlumaMusicSearch {
 
     void forget() {
         UserConfig.getInstance(account).getPreferences().edit().remove(RECENT).apply();
-        changed.run();
+        changed.run(false);
     }
 }

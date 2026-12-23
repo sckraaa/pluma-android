@@ -3,6 +3,7 @@ package org.telegram.pluma.music;
 import android.content.Context;
 import android.view.View;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
@@ -42,12 +43,30 @@ public class PlumaMusicArtistActivity extends PlumaMusicScreen {
         return true;
     }
 
+    // The pictures of albums met just now are found after the answer: the page is read again for them.
+    private int completed;
+
+    private void complete() {
+        boolean bare = item.cover == null;
+        for (PlumaMusicItem album : albums) {
+            bare |= album.cover == null;
+        }
+        if (bare && completed < PlumaMusicCovers.PAGE_AFTER_MS.length) {
+            AndroidUtilities.runOnUIThread(() -> {
+                if (!isFinishing()) {
+                    load();
+                }
+            }, PlumaMusicCovers.PAGE_AFTER_MS[completed++]);
+        }
+    }
+
     private void load() {
         error = null;
         final TL_plumaMusic.TL_getArtist method = new TL_plumaMusic.TL_getArtist();
         method.id = item.id;
         PlumaMusicApi.send(currentAccount, method, (artist, failure) -> {
             error = failure;
+            final boolean first = artist != null && !loaded;
             if (artist != null) {
                 loaded = true;
                 if (artist.artist != null) {
@@ -63,7 +82,14 @@ public class PlumaMusicArtistActivity extends PlumaMusicScreen {
                 latest = latest(albums);
             }
             updateHeader();
-            update(true);
+            if (first) {
+                arrive();
+            } else {
+                update(true);
+            }
+            if (artist != null) {
+                complete();
+            }
         });
     }
 
@@ -147,7 +173,7 @@ public class PlumaMusicArtistActivity extends PlumaMusicScreen {
             return;
         }
         if (!loaded) {
-            items.add(UItem.asCustom(state.loading()));
+            items.add(UItem.asCustom(skeleton.of(PlumaMusicSkeleton.Look.ROWS)));
             return;
         }
         if (tracks.isEmpty() && albums.isEmpty()) {
@@ -163,7 +189,7 @@ public class PlumaMusicArtistActivity extends PlumaMusicScreen {
             final int shown = more ? FIRST_TRACKS : tracks.size();
             for (int i = 0; i < shown; i++) {
                 final TL_plumaMusic.TL_plumaMusicTrack track = tracks.get(i);
-                items.add(PlumaMusicTrackCell.Factory.of(track, PlumaMusicTrackCell.Look.COVER, i + 1, track.album, i == shown - 1,
+                items.add(PlumaMusicTrackCell.Factory.of(track, PlumaMusicTrackCell.Look.COVER, i + 1, null, i == shown - 1,
                         anchor -> actions.trackMenu(track, anchor, null)));
             }
         }

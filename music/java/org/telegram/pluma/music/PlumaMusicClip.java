@@ -1,87 +1,43 @@
 package org.telegram.pluma.music;
 
-import android.content.Context;
 import android.os.SystemClock;
-import android.view.Gravity;
-import android.view.View;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaController;
-import org.telegram.messenger.MessageObject;
-import org.telegram.messenger.MessagesController;
-import org.telegram.messenger.R;
-import org.telegram.messenger.SharedConfig;
-import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
-import org.telegram.ui.ActionBar.AlertDialog;
-import org.telegram.ui.ActionBar.BottomSheet;
-import org.telegram.ui.ActionBar.Theme;
-import org.telegram.ui.Components.BulletinFactory;
-import org.telegram.ui.Components.LayoutHelper;
-import org.telegram.ui.Components.RadialProgressView;
-import org.telegram.ui.LaunchActivity;
-import org.telegram.ui.PhotoViewer;
 
-import java.util.ArrayList;
-import java.util.Collections;
-
-// The clip of a track: the server gives it as a video of its own (plumaMusic.getTrackClip), which
-// plays in the app's viewer of videos. The server may have to fetch it first, for 10 to 15 seconds:
-// the user sees that it is being prepared and can go away.
-public final class PlumaMusicClip extends MessageObject {
-    private final long track;
-    private final CharSequence names;
-
-    private PlumaMusicClip(int account, TLRPC.Message message, TL_plumaMusic.TL_plumaMusicTrack track) {
-        super(account, message, false, false);
-        this.track = track.id;
-        names = PlumaMusicUi.join(track.performer, track.title);
+// The clip of a track: the server gives it as a video of its own (plumaMusic.getTrackClip). It plays
+// in the place of the track's sound, by the same player: its sound goes on in the background, on the
+// lock screen and into the next track as any music does, and the player's sheet shows its picture
+// while it is open (PlumaMusicStage). The two are different recordings, often of different lengths,
+// so each plays its own sound: that is what the lips in the picture sing to.
+final class PlumaMusicClip {
+    private PlumaMusicClip() {
     }
 
-    // Under the title of the viewer, where a message has its date; null for any other video.
-    public static CharSequence subtitle(MessageObject message) {
-        return message instanceof PlumaMusicClip ? ((PlumaMusicClip) message).names : null;
-    }
+    // The server may have to fetch a clip first, for 10 to 15 seconds.
+    static final class Asking {
+        private final int account;
+        private final long track;
+        private final Utilities.Callback2<TLRPC.Document, String> done;
+        private final long since = SystemClock.elapsedRealtime();
+        private int attempts, request;
+        private boolean over;
 
-    private static PlumaMusicClip of(int account, TL_plumaMusic.TL_plumaMusicTrack track, TLRPC.Document document) {
-        final TLRPC.TL_message message = new TLRPC.TL_message();
-        final long me = UserConfig.getInstance(account).getClientUserId();
-        message.id = SharedConfig.getLastLocalId();
-        message.peer_id = message.from_id = MessagesController.getInstance(account).getPeer(me);
-        message.noforwards = true;
-        message.message = "";
-        message.media = new TLRPC.TL_messageMediaDocument();
-        message.media.flags = TLObject.FLAG_0;
-        message.media.document = document;
-        return new PlumaMusicClip(account, message, track);
-    }
-
-    // One request at a time; it ends with the viewer, an error or the user's "back".
-    private static final class Asking {
-        final int account;
-        final TL_plumaMusic.TL_plumaMusicTrack track;
-        final Utilities.Callback2<TLRPC.Document, String> done;
-        final long since = SystemClock.elapsedRealtime();
-        int attempts, request;
-        boolean over;
-
-        Asking(int account, TL_plumaMusic.TL_plumaMusicTrack track, Utilities.Callback2<TLRPC.Document, String> done) {
+        private Asking(int account, long track, Utilities.Callback2<TLRPC.Document, String> done) {
             this.account = account;
             this.track = track;
             this.done = done;
         }
 
-        void ask() {
+        private void ask() {
             if (over) {
                 return;
             }
             final TL_plumaMusic.TL_getTrackClip method = new TL_plumaMusic.TL_getTrackClip();
-            method.id = track.id;
+            method.id = track;
             request = PlumaMusicApi.send(account, method, (document, error) -> {
                 request = 0;
                 if (over) {
@@ -108,84 +64,83 @@ public final class PlumaMusicClip extends MessageObject {
         }
     }
 
-    // How far the server is it does not say: a circle that turns, not a line of percents.
-    private static View preparing(Context context) {
-        final LinearLayout row = new LinearLayout(context);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(AndroidUtilities.dp(20), AndroidUtilities.dp(14), AndroidUtilities.dp(20), AndroidUtilities.dp(14));
-        final RadialProgressView circle = new RadialProgressView(context);
-        circle.setSize(AndroidUtilities.dp(26));
-        circle.setProgressColor(Theme.getColor(Theme.key_dialogTextBlue));
-        final TextView text = PlumaMusicUi.textView(context, 16, false, 1);
-        text.setText(LocaleController.getString(R.string.PlumaMusicClipPreparing));
-        text.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
-        final View[] parts = LocaleController.isRTL ? new View[]{text, circle} : new View[]{circle, text};
-        for (View part : parts) {
-            row.addView(part, part == circle ? LayoutHelper.createLinear(32, 32, Gravity.CENTER_VERTICAL) : LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 14, 0, 14, 0));
-        }
-        return row;
-    }
-
-    static void open(BottomSheet over, int account, TL_plumaMusic.TL_plumaMusicTrack track) {
-        final AlertDialog progress = new AlertDialog.Builder(over.getContext()).setView(preparing(over.getContext())).create();
-        final Asking asking = new Asking(account, track, (document, error) -> {
-            progress.dismiss();
-            if (document != null) {
-                watch(account, track, document);
-            } else {
-                BulletinFactory.of(over.topBulletinContainer, null).createErrorBulletin(PlumaMusicRules.PREPARING.equals(error) || PlumaMusicRules.floodWait(error) > 0
-                        ? PlumaMusicApi.message(error, R.string.PlumaMusicClipUnavailable) : LocaleController.getString(R.string.PlumaMusicClipUnavailable)).show();
-            }
-        });
-        progress.setCanCancel(true);
-        progress.setOnCancelListener(dialog -> asking.cancel());
-        progress.showDelayed(500);
+    static Asking ask(int account, long track, Utilities.Callback2<TLRPC.Document, String> done) {
+        final Asking asking = new Asking(account, track, done);
         asking.ask();
+        return asking;
     }
 
-    private static void watch(int account, TL_plumaMusic.TL_plumaMusicTrack track, TLRPC.Document document) {
-        if (LaunchActivity.instance == null) {
+    // Width over height of the picture of a clip.
+    static float aspectOf(TLRPC.Document clip) {
+        for (TLRPC.DocumentAttribute attribute : clip.attributes) {
+            if (attribute.w > 0 && attribute.h > 0) {
+                return Math.max(0.5f, Math.min(2.4f, attribute.w / (float) attribute.h));
+            }
+        }
+        return 16 / 9f;
+    }
+
+    // The player takes a video for a message that is watched, not for music. The clip as music: the
+    // same file under the names of the track.
+    private static TLRPC.Document asMusic(TLRPC.Document clip, TL_plumaMusic.TL_plumaMusicTrack track) {
+        final TLRPC.TL_document music = new TLRPC.TL_document();
+        music.id = clip.id;
+        music.access_hash = clip.access_hash;
+        music.file_reference = clip.file_reference;
+        music.dc_id = clip.dc_id;
+        music.size = clip.size;
+        music.date = clip.date;
+        music.mime_type = clip.mime_type;
+        final TLRPC.TL_documentAttributeAudio audio = new TLRPC.TL_documentAttributeAudio();
+        audio.title = track.title;
+        audio.performer = track.performer;
+        audio.flags |= TLObject.FLAG_0 | TLObject.FLAG_1;
+        audio.duration = track.duration;
+        for (TLRPC.DocumentAttribute attribute : clip.attributes) {
+            if (attribute.duration > 0) {
+                audio.duration = attribute.duration;
+            }
+        }
+        music.attributes.add(audio);
+        return music;
+    }
+
+    // The clip takes over from the sound of the track at the second it is at; null brings the sound
+    // back at the second the clip is at. Playing goes on playing, and what is paused stays so.
+    static void take(PlumaMusicFile file, TLRPC.Document clip) {
+        if (clip == null && !file.watched) {
             return;
         }
-        // The clip has the same music: the track waits, and goes on when the viewer is closed.
         final MediaController controller = MediaController.getInstance();
-        final MessageObject playing = controller.getPlayingMessageObject();
-        final boolean played = playing != null && !controller.isMessagePaused();
-        if (played) {
-            controller.pauseMessage(playing);
+        final boolean current = controller.getPlayingMessageObject() == file.message;
+        final int second = current ? (int) (Math.max(0, controller.getProgressMs(file.message)) / 1000) : 0;
+        file.watch(clip == null ? null : asMusic(clip, file.track));
+        if (current) {
+            final double duration = file.message.getDuration();
+            final float at = PlumaMusicRules.startFraction(PlumaMusicRules.takeOver(second, (int) duration), duration);
+            file.message.audioProgress = Math.max(0, at);
+            controller.replayPlumaTrack(file.message);
         }
-        final PhotoViewer viewer = PhotoViewer.getInstance();
-        viewer.setParentActivity(LaunchActivity.instance);
-        viewer.openPhoto(new ArrayList<>(Collections.singletonList((MessageObject) of(account, track, document))), 0, 0, 0, 0, new PhotoViewer.EmptyPhotoViewerProvider() {
-            @Override
-            public void onClose() {
-                if (played && controller.getPlayingMessageObject() == playing && controller.isMessagePaused()) {
-                    controller.playMessage(playing);
-                }
-            }
-        });
     }
 
-    // The file_reference of the clip has expired: it is asked for again (PlumaMusicPlayer.requestReference).
-    static boolean requestReference(Object message, Utilities.Callback2<TLObject, TLRPC.TL_error> done) {
-        if (!(message instanceof PlumaMusicClip)) {
-            return false;
-        }
-        final PlumaMusicClip clip = (PlumaMusicClip) message;
-        final TL_plumaMusic.TL_plumaMusicTrack track = new TL_plumaMusic.TL_plumaMusicTrack();
-        track.id = clip.track;
-        AndroidUtilities.runOnUIThread(() -> new Asking(clip.currentAccount, track, (document, error) -> {
+    // The file_reference of the clip that plays has expired: it is asked for again.
+    static void renew(PlumaMusicFile file, Utilities.Callback2<TLObject, TLRPC.TL_error> done) {
+        ask(file.message.currentAccount, file.track.id, (document, error) -> {
             TLRPC.TL_error answer = null;
+            TLRPC.Document music = null;
             if (document != null) {
-                clip.messageOwner.media.document = document;
+                music = asMusic(document, file.track);
+                if (file.watched) {
+                    file.watch(music);
+                }
             } else {
                 answer = new TLRPC.TL_error();
                 answer.code = 400;
                 answer.text = error;
             }
             final TLRPC.TL_error failure = answer;
-            Utilities.stageQueue.postRunnable(() -> done.run(document, failure));
-        }).ask());
-        return true;
+            final TLRPC.Document renewed = music;
+            Utilities.stageQueue.postRunnable(() -> done.run(renewed, failure));
+        });
     }
 }

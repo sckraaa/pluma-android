@@ -36,6 +36,7 @@ final class PlumaMusicSquareCard extends LinearLayout {
         title = PlumaMusicUi.textView(context, 14, false, 1);
         addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 20, PlumaMusicUi.start(), 0, 6, 0, 0));
         subtitle = PlumaMusicUi.textView(context, 13, false, 1);
+        org.telegram.ui.Components.ScaleStateListAnimator.apply(this, 0.04f, 1.4f);
         addView(subtitle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 18, PlumaMusicUi.start() | Gravity.TOP));
     }
 

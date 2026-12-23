@@ -13,7 +13,6 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -32,14 +31,12 @@ import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 
-// The header of the section's first screen, on the app's glass: the switch between the home and the
-// library, the search and the user's picture, which leads to their profile; while searching, the
-// field in their place.
+// The header of the section's first screen: the name of its page and the user's picture, which leads
+// to their profile; while searching, the field in their place, on the app's glass. The pages and the
+// search are chosen at the side of the screen (PlumaMusicBar).
 @SuppressLint("ViewConstructor")
 final class PlumaMusicHeader extends FrameLayout implements NotificationCenter.NotificationCenterDelegate {
     interface Delegate {
-        void onSection(PlumaMusicActivity.Section section);
-
         void onProfile();
 
         void onType(String text);
@@ -57,7 +54,7 @@ final class PlumaMusicHeader extends FrameLayout implements NotificationCenter.N
     private final Theme.ResourcesProvider resourcesProvider;
     private final FrameLayout browse, search;
     private final TextView home, library;
-    private final ImageView searchButton, backButton, clearButton, fieldIcon;
+    private final ImageView backButton, clearButton, fieldIcon;
     private final BackupImageView avatar;
     private final EditTextBoldCursor field;
     private boolean silent;
@@ -71,24 +68,16 @@ final class PlumaMusicHeader extends FrameLayout implements NotificationCenter.N
 
         browse = new FrameLayout(context);
         addView(browse, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-        final LinearLayout sections = new LinearLayout(context);
-        sections.setPadding(dp(GLASS + 4), dp(GLASS + 4), dp(GLASS + 4), dp(GLASS + 4));
-        home = section(context, R.string.PlumaMusicMain, PlumaMusicActivity.Section.HOME);
-        library = section(context, R.string.PlumaMusicLibrary, PlumaMusicActivity.Section.LIBRARY);
-        sections.addView(LocaleController.isRTL ? library : home, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT));
-        sections.addView(LocaleController.isRTL ? home : library, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT));
-        onGlass(sections);
-        browse.addView(sections, PlumaMusicUi.at(LayoutHelper.WRAP_CONTENT, SIDE + GLASS * 2, false, Gravity.CENTER_VERTICAL, PlumaMusicUi.MARGIN - GLASS - 4, 0, 0, 0));
+        home = title(context, R.string.PlumaMusicMain);
+        library = title(context, R.string.PlumaMusicLibrary);
 
         avatar = new BackupImageView(context);
         avatar.setRoundRadius(dp(SIDE / 2f));
         avatar.setContentDescription(LocaleController.getString(R.string.MyProfile));
         avatar.setForeground(Theme.createSelectorDrawable(0x26000000, Theme.RIPPLE_MASK_CIRCLE_20DP));
-        avatar.setOnClickListener(v -> delegate.onProfile());
+        avatar.setOnClickListener(PlumaMusicUi.felt(v -> delegate.onProfile()));
+        org.telegram.ui.Components.ScaleStateListAnimator.apply(avatar, 0.1f, 1.5f);
         browse.addView(avatar, PlumaMusicUi.at(SIDE, SIDE, true, Gravity.CENTER_VERTICAL, 0, 0, PlumaMusicUi.MARGIN - 4, 0));
-        searchButton = button(context, R.drawable.outline_header_search, R.string.Search);
-        searchButton.setOnClickListener(v -> delegate.onSection(PlumaMusicActivity.Section.SEARCH));
-        browse.addView(searchButton, PlumaMusicUi.at(SIDE + GLASS * 2, SIDE + GLASS * 2, true, Gravity.CENTER_VERTICAL, 0, 0, PlumaMusicUi.MARGIN - 4 + SIDE + 8 - GLASS, 0));
 
         search = new FrameLayout(context);
         addView(search, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
@@ -148,13 +137,23 @@ final class PlumaMusicHeader extends FrameLayout implements NotificationCenter.N
         updateColors();
     }
 
-    private TextView section(Context context, int text, PlumaMusicActivity.Section section) {
-        final TextView view = PlumaMusicUi.textView(context, 15, true, 1);
-        view.setGravity(Gravity.CENTER);
-        view.setPadding(dp(14), 0, dp(14), 0);
+    private TextView title(Context context, int text) {
+        final TextView view = PlumaMusicUi.textView(context, 26, true, 1);
+        view.setGravity(PlumaMusicUi.start() | Gravity.CENTER_VERTICAL);
         view.setText(LocaleController.getString(text));
-        view.setOnClickListener(v -> delegate.onSection(section));
+        browse.addView(view, PlumaMusicUi.at(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, false, Gravity.CENTER_VERTICAL, PlumaMusicUi.MARGIN, 0, 80, 0));
         return view;
+    }
+
+    // The name of the page goes with the page: 0 is the home, 1 the library.
+    void setProgress(float progress) {
+        final float way = dp(40) * (LocaleController.isRTL ? -1 : 1);
+        home.setAlpha(Math.max(0, 1 - progress * 1.6f));
+        home.setTranslationX(-way * progress);
+        library.setAlpha(Math.max(0, 1 - (1 - progress) * 1.6f));
+        library.setTranslationX(way * (1 - progress));
+        home.setImportantForAccessibility(progress < 0.5f ? IMPORTANT_FOR_ACCESSIBILITY_YES : IMPORTANT_FOR_ACCESSIBILITY_NO);
+        library.setImportantForAccessibility(progress < 0.5f ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_YES);
     }
 
     private ImageView button(Context context, int icon, int description) {
@@ -172,9 +171,6 @@ final class PlumaMusicHeader extends FrameLayout implements NotificationCenter.N
 
     void setSection(PlumaMusicActivity.Section section, boolean animated) {
         final boolean searching = section == PlumaMusicActivity.Section.SEARCH;
-        home.setSelected(section == PlumaMusicActivity.Section.HOME);
-        library.setSelected(section == PlumaMusicActivity.Section.LIBRARY);
-        updateColors();
         show(browse, !searching, animated);
         show(search, searching, animated);
         if (searching) {
@@ -196,7 +192,10 @@ final class PlumaMusicHeader extends FrameLayout implements NotificationCenter.N
             return;
         }
         view.setVisibility(VISIBLE);
-        view.animate().alpha(shown ? 1 : 0).setDuration(200).setInterpolator(CubicBezierInterpolator.DEFAULT).withEndAction(() -> {
+        if (shown) {
+            view.setTranslationY(dp(10));
+        }
+        view.animate().alpha(shown ? 1 : 0).translationY(shown ? 0 : -dp(10)).setDuration(200).setInterpolator(CubicBezierInterpolator.DEFAULT).withEndAction(() -> {
             if (!shown) {
                 view.setVisibility(INVISIBLE);
             }
@@ -222,12 +221,9 @@ final class PlumaMusicHeader extends FrameLayout implements NotificationCenter.N
     }
 
     void updateColors() {
-        for (TextView view : new TextView[]{home, library}) {
-            view.setTextColor(view.isSelected() ? PlumaMusicUi.accent(resourcesProvider) : PlumaMusicUi.text(resourcesProvider));
-            PlumaMusicUi.round(view, view.isSelected() ? PlumaMusicUi.fill(resourcesProvider) : 0, resourcesProvider, 18);
-        }
         final int icon = PlumaMusicUi.text(resourcesProvider), gray = PlumaMusicUi.gray(resourcesProvider);
-        PlumaMusicUi.tint(searchButton, icon);
+        home.setTextColor(icon);
+        library.setTextColor(icon);
         PlumaMusicUi.tint(backButton, icon);
         PlumaMusicUi.tint(clearButton, gray);
         PlumaMusicUi.tint(fieldIcon, gray);

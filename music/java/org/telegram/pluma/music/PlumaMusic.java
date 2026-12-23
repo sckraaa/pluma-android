@@ -28,6 +28,7 @@ public final class PlumaMusic {
             MediaController.getInstance().cleanupPlayer(true, true);
         }
         PlumaMusicDownloads.signedOut(account, user);
+        PlumaMusicPlace.signedOut(account, user);
         PlumaMusicFile.forget(account);
     }
 

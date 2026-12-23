@@ -171,11 +171,12 @@ final class PlumaMusicCells {
             addView(chevron, PlumaMusicUi.at(24, 24, true, Gravity.CENTER_VERTICAL, 0, 0, 12, 0));
         }
 
-        void set(PlumaMusicItem item, CharSequence second, boolean opens, boolean divider) {
+        // name is the name with marks of its own, null for a plain one.
+        void set(PlumaMusicItem item, CharSequence name, CharSequence second, boolean opens, boolean divider) {
             this.divider = divider;
             chevron.setVisibility(opens ? VISIBLE : GONE);
             cover.set(item, 48, 6);
-            title.setText(item.title);
+            title.setText(name == null ? item.title : name);
             title.setTextColor(PlumaMusicUi.text(resourcesProvider));
             title.setTranslationY(TextUtils.isEmpty(second) ? dp(11) : 0);
             subtitle.setText(second);
@@ -210,7 +211,7 @@ final class PlumaMusicCells {
 
             @Override
             public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                ((ItemCell) view).set((PlumaMusicItem) item.object, item.subtext, !item.checked, !item.hideDivider);
+                ((ItemCell) view).set((PlumaMusicItem) item.object, item.text, item.subtext, !item.checked, !item.hideDivider);
             }
 
             // second is the line under the name; null for the item's own.
@@ -230,7 +231,7 @@ final class PlumaMusicCells {
 
             @Override
             public boolean contentsEquals(UItem a, UItem b) {
-                return a.object == b.object && a.hideDivider == b.hideDivider;
+                return a.object == b.object && a.hideDivider == b.hideDivider && a.text == b.text;
             }
         }
     }
@@ -320,24 +321,25 @@ final class PlumaMusicCells {
         }
     }
 
-    // --- Two cards of a grid ---
+    // --- Two cards of a grid, or three smaller ones ---
 
     static final class GridRow extends LinearLayout {
-        private final PlumaMusicSquareCard[] cards = new PlumaMusicSquareCard[2];
+        private final PlumaMusicSquareCard[] cards;
 
-        GridRow(Context context, Theme.ResourcesProvider resourcesProvider) {
+        GridRow(Context context, Theme.ResourcesProvider resourcesProvider, int columns) {
             super(context);
+            cards = new PlumaMusicSquareCard[columns];
             setPadding(dp(PlumaMusicUi.MARGIN - 5), dp(4), dp(PlumaMusicUi.MARGIN - 5), dp(12));
-            for (int i = 0; i < 2; i++) {
+            for (int i = 0; i < columns; i++) {
                 cards[i] = new PlumaMusicSquareCard(context, resourcesProvider, 0);
             }
-            for (int i = 0; i < 2; i++) {
-                addView(cards[LocaleController.isRTL ? 1 - i : i], LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+            for (int i = 0; i < columns; i++) {
+                addView(cards[LocaleController.isRTL ? columns - 1 - i : i], LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
             }
         }
 
         void set(PlumaMusicItem[] items, PlumaMusicShelfCell.Delegate delegate) {
-            for (int i = 0; i < 2; i++) {
+            for (int i = 0; i < cards.length; i++) {
                 final PlumaMusicItem item = i < items.length ? items[i] : null;
                 cards[i].setVisibility(item == null ? INVISIBLE : VISIBLE);
                 if (item != null) {
@@ -358,7 +360,7 @@ final class PlumaMusicCells {
 
             @Override
             public GridRow createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
-                return PlumaMusicUi.row(new GridRow(context, resourcesProvider));
+                return PlumaMusicUi.row(new GridRow(context, resourcesProvider, 2));
             }
 
             @Override
@@ -391,6 +393,133 @@ final class PlumaMusicCells {
         }
     }
 
+    // The same row of three.
+    static final class TrioFactory extends UItem.UItemFactory<GridRow> {
+        static {
+            setup(new TrioFactory());
+        }
+
+        @Override
+        public GridRow createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
+            return PlumaMusicUi.row(new GridRow(context, resourcesProvider, 3));
+        }
+
+        @Override
+        public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+            ((GridRow) view).set((PlumaMusicItem[]) item.object, (PlumaMusicShelfCell.Delegate) item.object2);
+        }
+
+        @Override
+        public boolean isClickable() {
+            return false;
+        }
+
+        static UItem of(PlumaMusicItem[] trio, PlumaMusicShelfCell.Delegate delegate) {
+            final UItem item = UItem.ofFactory(TrioFactory.class);
+            item.object = trio;
+            item.object2 = delegate;
+            return item;
+        }
+
+        @Override
+        public boolean equals(UItem a, UItem b) {
+            return true; // there is one
+        }
+
+        @Override
+        public boolean contentsEquals(UItem a, UItem b) {
+            return a.object == b.object;
+        }
+    }
+
+    // --- Two parts of the library ---
+
+    static final class PartsRow extends LinearLayout {
+        private final Theme.ResourcesProvider resourcesProvider;
+        private final Part[] parts = new Part[2];
+
+        PartsRow(Context context, Theme.ResourcesProvider resourcesProvider) {
+            super(context);
+            this.resourcesProvider = resourcesProvider;
+            setPadding(dp(PlumaMusicUi.MARGIN - 5), 0, dp(PlumaMusicUi.MARGIN - 5), dp(10));
+            for (int i = 0; i < 2; i++) {
+                parts[i] = new Part(context);
+            }
+            for (int i = 0; i < 2; i++) {
+                addView(parts[LocaleController.isRTL ? 1 - i : i], LayoutHelper.createLinear(0, 58, 1f, 5, 0, 5, 0));
+            }
+        }
+
+        private static final class Part extends FrameLayout {
+            final ImageView icon;
+            final TextView title;
+
+            Part(Context context) {
+                super(context);
+                icon = new ImageView(context);
+                icon.setScaleType(ImageView.ScaleType.CENTER);
+                addView(icon, PlumaMusicUi.at(34, 34, false, Gravity.CENTER_VERTICAL, 12, 0, 0, 0));
+                title = PlumaMusicUi.textView(context, 15, true, 1);
+                addView(title, PlumaMusicUi.at(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, false, Gravity.CENTER_VERTICAL, 56, 0, 8, 0));
+                org.telegram.ui.Components.ScaleStateListAnimator.apply(this, 0.04f, 1.4f);
+            }
+        }
+
+        void set(PlumaMusicListActivity.Part[] pair, Utilities.Callback<PlumaMusicListActivity.Part> open) {
+            for (int i = 0; i < 2; i++) {
+                final PlumaMusicListActivity.Part part = pair[i];
+                final int accent = PlumaMusicUi.accent(resourcesProvider);
+                parts[i].icon.setImageResource(PlumaMusicListActivity.icon(part));
+                parts[i].icon.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.14f)));
+                PlumaMusicUi.tint(parts[i].icon, accent);
+                parts[i].title.setText(LocaleController.getString(PlumaMusicListActivity.title(part)));
+                parts[i].title.setTextColor(PlumaMusicUi.text(resourcesProvider));
+                PlumaMusicUi.round(parts[i], PlumaMusicUi.fill(resourcesProvider), resourcesProvider, 16);
+                parts[i].setContentDescription(parts[i].title.getText());
+                parts[i].setOnClickListener(PlumaMusicUi.felt(v -> open.run(part)));
+            }
+        }
+
+        static final class Factory extends UItem.UItemFactory<PartsRow> {
+            static {
+                setup(new Factory());
+            }
+
+            @Override
+            public PartsRow createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
+                return PlumaMusicUi.row(new PartsRow(context, resourcesProvider));
+            }
+
+            @SuppressWarnings("unchecked")
+            @Override
+            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+                ((PartsRow) view).set((PlumaMusicListActivity.Part[]) item.object, (Utilities.Callback<PlumaMusicListActivity.Part>) item.object2);
+            }
+
+            @Override
+            public boolean isClickable() {
+                return false;
+            }
+
+            static UItem of(Utilities.Callback<PlumaMusicListActivity.Part> open, PlumaMusicListActivity.Part... pair) {
+                final UItem item = UItem.ofFactory(Factory.class);
+                item.object = pair;
+                item.object2 = open;
+                return item;
+            }
+
+            @Override
+            public boolean equals(UItem a, UItem b) {
+                return ((PlumaMusicListActivity.Part[]) a.object)[0] == ((PlumaMusicListActivity.Part[]) b.object)[0];
+            }
+
+            @Override
+            public boolean contentsEquals(UItem a, UItem b) {
+                return true;
+            }
+        }
+    }
+
     // --- Two coloured tiles of the search screen ---
 
     static final class TilesRow extends LinearLayout {
@@ -414,6 +543,7 @@ final class PlumaMusicCells {
             Tile(Context context) {
                 super(context);
                 setClipToOutline(true);
+                org.telegram.ui.Components.ScaleStateListAnimator.apply(this, 0.04f, 1.4f);
                 icon = new ImageView(context);
                 icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 icon.setRotation(-14);
@@ -516,10 +646,12 @@ final class PlumaMusicCells {
                 pill.setText(titles[i]);
                 pill.setOnClickListener(v -> {
                     if (selected != index) {
+                        PlumaMusicUi.tick();
                         select(index);
                         onSelect.run(index);
                     }
                 });
+                org.telegram.ui.Components.ScaleStateListAnimator.apply(pill, 0.06f, 1.5f);
                 line.addView(pill, LocaleController.isRTL ? 0 : -1, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 32, 4, 0, 4, 0));
             }
             select(0);
@@ -629,8 +761,13 @@ final class PlumaMusicCells {
             setPadding(dp(PlumaMusicUi.MARGIN), dp(8), dp(PlumaMusicUi.MARGIN), dp(10));
             play = button(context, R.drawable.msg_round_play_m, R.string.PlumaMusicListen);
             shuffle = button(context, R.drawable.player_new_shuffle, R.string.PlumaMusicShuffle);
-            play.setOnClickListener(v -> onPlay.run(false));
-            shuffle.setOnClickListener(v -> onPlay.run(true));
+            for (TextView view : new TextView[]{play, shuffle}) {
+                org.telegram.ui.Components.ScaleStateListAnimator.apply(view, 0.04f, 1.5f);
+                view.setOnClickListener(v -> {
+                    PlumaMusicUi.thud();
+                    onPlay.run(view == shuffle);
+                });
+            }
             addView(LocaleController.isRTL ? shuffle : play, LayoutHelper.createLinear(0, 48, 1f, 0, 0, 6, 0));
             addView(LocaleController.isRTL ? play : shuffle, LayoutHelper.createLinear(0, 48, 1f, 6, 0, 0, 0));
             updateColors();
@@ -684,6 +821,27 @@ final class PlumaMusicCells {
             addView(detail, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 28, 3, 28, 0));
             buttons = new PlayButtons(context, resourcesProvider, onPlay);
             addView(buttons, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 0));
+        }
+
+        // The page opens: the picture grows to its size, and the rest comes up under it.
+        private boolean entered;
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (entered) {
+                return;
+            }
+            entered = true;
+            for (int i = 0; i < getChildCount(); i++) {
+                final View child = getChildAt(i);
+                child.setAlpha(i == 0 ? 0.4f : 0);
+                child.setTranslationY(i == 0 ? 0 : dp(26));
+                child.setScaleX(i == 0 ? 0.82f : 1);
+                child.setScaleY(i == 0 ? 0.82f : 1);
+                child.animate().alpha(1).translationY(0).scaleX(1).scaleY(1).setStartDelay(60 + i * 45L).setDuration(520)
+                        .setInterpolator(org.telegram.ui.Components.CubicBezierInterpolator.EASE_OUT_QUINT).start();
+            }
         }
 
         // Whether the name is still in sight in a list, under what lies over its top; loose when the

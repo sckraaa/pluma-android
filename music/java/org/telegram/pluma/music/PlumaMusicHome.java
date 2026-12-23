@@ -30,6 +30,18 @@ final class PlumaMusicHome {
     private static final String CHART = "chart_";
     private static final String GENRE = "mix_genre_";
 
+    // Something on it that is to have a picture has none yet.
+    boolean isBare() {
+        for (Shelf shelf : shelves) {
+            for (PlumaMusicItem item : shelf.content.items) {
+                if (item.cover == null && (item.kind == PlumaMusicItem.Kind.ALBUM || item.kind == PlumaMusicItem.Kind.ARTIST || item.kind == PlumaMusicItem.Kind.STATION)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     PlumaMusicHome(List<TL_plumaMusic.TL_plumaMusicSection> sections) {
         final ArrayList<PlumaMusicItem> picks = new ArrayList<>(), genres = new ArrayList<>(), charts = new ArrayList<>();
         int picksAt = -1, genresAt = -1;
