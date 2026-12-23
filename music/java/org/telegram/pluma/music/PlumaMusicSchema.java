@@ -9,7 +9,7 @@ public final class PlumaMusicSchema {
     // pluma_music in the params of initConnection (ci/patch.py writes it into tgnet from here). The
     // server sends the section's constructors only to those who declare it; 0 declares nothing and
     // hides the section. The section itself also needs pluma_music of the server's app config.
-    public static final int CAPABILITY = 3;
+    public static final int CAPABILITY = 4;
 
     private PlumaMusicSchema() {
     }

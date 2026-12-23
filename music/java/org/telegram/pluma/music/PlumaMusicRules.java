@@ -11,6 +11,10 @@ public final class PlumaMusicRules {
     public static final String LINK_INVALID = "MUSIC_LINK_INVALID";
     public static final String FILE_INVALID = "MUSIC_FILE_INVALID";
     public static final String TRANSFERS_TOO_MUCH = "MUSIC_TRANSFERS_TOO_MUCH";
+    public static final String SIGN_IN_INVALID = "MUSIC_SIGN_IN_INVALID";
+    // What a sign-in to another service ended with: the server had these to say (plumaMusicSignIn).
+    public static final String SIGN_IN_EMPTY = "EMPTY", SIGN_IN_REFUSED = "REFUSED", SIGN_IN_LIMITED = "LIMITED";
+    public static final String SIGN_IN_PARTIAL = "PARTIAL", SIGN_IN_TOO_MUCH = "TOO_MUCH", SIGN_IN_FAILED = "FAILED";
     private static final String FLOOD_WAIT = "FLOOD_WAIT_";
 
     // The server holds a request for the file for up to 8 seconds before it says PREPARING, so the

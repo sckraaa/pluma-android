@@ -60,8 +60,23 @@ final class PlumaMusicApi {
         if (PlumaMusicRules.FILE_INVALID.equals(error)) {
             return LocaleController.getString(R.string.PlumaMusicTransferFileInvalid);
         }
-        if (PlumaMusicRules.TRANSFERS_TOO_MUCH.equals(error)) {
+        if (PlumaMusicRules.TRANSFERS_TOO_MUCH.equals(error) || PlumaMusicRules.SIGN_IN_TOO_MUCH.equals(error)) {
             return LocaleController.getString(R.string.PlumaMusicTransferTooMany);
+        }
+        if (PlumaMusicRules.SIGN_IN_EMPTY.equals(error)) {
+            return LocaleController.getString(R.string.PlumaMusicTransferSignInEmpty);
+        }
+        if (PlumaMusicRules.SIGN_IN_REFUSED.equals(error)) {
+            return LocaleController.getString(R.string.PlumaMusicTransferSignInRefused);
+        }
+        if (PlumaMusicRules.SIGN_IN_LIMITED.equals(error)) {
+            return LocaleController.getString(R.string.PlumaMusicTransferSignInLimited);
+        }
+        if (PlumaMusicRules.SIGN_IN_PARTIAL.equals(error)) {
+            return LocaleController.getString(R.string.PlumaMusicTransferSignInPartial);
+        }
+        if (PlumaMusicRules.SIGN_IN_FAILED.equals(error) || PlumaMusicRules.SIGN_IN_INVALID.equals(error)) {
+            return LocaleController.getString(R.string.PlumaMusicTransferSignInFailed);
         }
         return LocaleController.getString(other);
     }

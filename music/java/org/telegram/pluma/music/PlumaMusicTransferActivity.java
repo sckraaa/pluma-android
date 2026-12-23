@@ -37,10 +37,13 @@ import org.telegram.ui.Components.UniversalAdapter;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 
-// Moving playlists here from other services: a link to one, or a file with lists, and how far each
-// list is. The server does the work (plumaMusic.startTransfer), so it goes on without the app.
-public class PlumaMusicTransferActivity extends PlumaMusicScreen {
+// Moving music here from other services: the whole library by a sign-in to one, a playlist by its
+// link, or a file with lists, and how far each list is. The server does the work (plumaMusic.startTransfer), so it goes on without the app.
+public class PlumaMusicTransferActivity extends PlumaMusicScreen implements PlumaMusicSignIn.Listener {
     private static final int LINE_FILE = 200;
+    private static final int LINE_YOUTUBE_MUSIC = 201;
+    private static final int LINE_SPOTIFY = 202;
+    private static final String YOUTUBE_MUSIC = "youtube", SPOTIFY = "spotify";
     private static final int PICK_FILE = 21;
     // The most the server reads of a file, and how often the lists on their way are asked for.
     private static final long MAX_FILE = 32L * 1024 * 1024;
@@ -50,7 +53,9 @@ public class PlumaMusicTransferActivity extends PlumaMusicScreen {
     private ArrayList<TL_plumaMusic.TL_plumaMusicTransfer> transfers = new ArrayList<>();
     private final IdentityHashMap<PlumaMusicItem, TL_plumaMusic.TL_plumaMusicTransfer> shown = new IdentityHashMap<>();
     private int moved = -1;
-    private boolean asking, sending, visible;
+    // The services the server has a sign-in to: an application of ours is registered with them.
+    private ArrayList<String> services = new ArrayList<>();
+    private boolean asking, sending, visible, opening;
     private final Runnable ask = this::load;
 
     @Override
@@ -59,7 +64,47 @@ public class PlumaMusicTransferActivity extends PlumaMusicScreen {
         setHeaderTitle(string(R.string.PlumaMusicTransfer));
         linkView = new LinkView(context);
         listView.adapter.update(false);
+        loadServices();
         return fragmentView;
+    }
+
+    // --- The sign-in to a service ---
+
+    private void loadServices() {
+        PlumaMusicApi.send(currentAccount, new TL_plumaMusic.TL_getSignInServices(), (list, error) -> {
+            if (list != null) {
+                services = new ArrayList<>(list.values);
+                update(true);
+            }
+        });
+    }
+
+    private void signIn(String service) {
+        if (opening || PlumaMusicSignIn.isReading(currentAccount) || getContext() == null) {
+            return;
+        }
+        opening = true;
+        PlumaMusicSignIn.start(currentAccount, getContext(), service, error -> {
+            opening = false;
+            if (error != null) {
+                failed(error);
+            }
+        });
+    }
+
+    @Override
+    public void onSignInChanged() {
+        update(true);
+    }
+
+    @Override
+    public void onSignInDone(String error) {
+        if (error == null) {
+            PlumaMusicUi.done();
+        } else {
+            failed(error);
+        }
+        load();
     }
 
     // --- The lists on their way ---
@@ -68,6 +113,7 @@ public class PlumaMusicTransferActivity extends PlumaMusicScreen {
     public void onResume() {
         super.onResume();
         visible = true;
+        PlumaMusicSignIn.listen(currentAccount, this);
         load();
     }
 
@@ -75,6 +121,7 @@ public class PlumaMusicTransferActivity extends PlumaMusicScreen {
     public void onPause() {
         super.onPause();
         visible = false;
+        PlumaMusicSignIn.forget(this);
         AndroidUtilities.cancelRunOnUIThread(ask);
     }
 
@@ -124,6 +171,18 @@ public class PlumaMusicTransferActivity extends PlumaMusicScreen {
         if (linkView == null) {
             return;
         }
+        final boolean youtube = services.contains(YOUTUBE_MUSIC), spotify = services.contains(SPOTIFY);
+        if (youtube) {
+            items.add(PlumaMusicCells.LineCell.Factory.of(LINE_YOUTUBE_MUSIC, R.drawable.msg_add, string(R.string.PlumaMusicTransferYouTubeMusic), true, false, !spotify));
+        }
+        if (spotify) {
+            items.add(PlumaMusicCells.LineCell.Factory.of(LINE_SPOTIFY, R.drawable.msg_add, string(R.string.PlumaMusicTransferSpotify), true, false, true));
+        }
+        if (PlumaMusicSignIn.isReading(currentAccount)) {
+            items.add(PlumaMusicCells.NoteFactory.of(4, string(R.string.PlumaMusicTransferSignInReading)));
+        } else if (youtube || spotify) {
+            items.add(PlumaMusicCells.NoteFactory.of(5, string(R.string.PlumaMusicTransferSignInText)));
+        }
         items.add(UItem.asCustom(linkView));
         items.add(PlumaMusicCells.LineCell.Factory.of(LINE_FILE, R.drawable.msg_sendfile, string(R.string.PlumaMusicTransferFile), true, false, true));
         items.add(PlumaMusicCells.NoteFactory.of(1, string(R.string.PlumaMusicTransferFileText)));
@@ -159,6 +218,9 @@ public class PlumaMusicTransferActivity extends PlumaMusicScreen {
         if (row.id == LINE_FILE) {
             PlumaMusicUi.tick();
             pickFile();
+        } else if (row.id == LINE_YOUTUBE_MUSIC || row.id == LINE_SPOTIFY) {
+            PlumaMusicUi.tick();
+            signIn(row.id == LINE_SPOTIFY ? SPOTIFY : YOUTUBE_MUSIC);
         } else if (row.object instanceof PlumaMusicItem) {
             menu((PlumaMusicItem) row.object, view);
         }

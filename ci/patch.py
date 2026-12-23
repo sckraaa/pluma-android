@@ -14584,8 +14584,9 @@ MUSIC_KEY_USE = re.compile(r"\bR\.string\.(PlumaMusic[A-Za-z0-9_]*)\b")
 MUSIC_FOLDERS = {"en": "values", "ar": "values-ar", "de": "values-de", "es": "values-es", "it": "values-it",
                  "ko": "values-ko", "nl": "values-nl", "pt-br": "values-pt-rBR", "ru": "values-ru",
                  "uk": "values-uk"}
-# The hosts the section may name, Pluma's own: none yet, the server gives them.
-MUSIC_HOSTS_ALLOWED = frozenset()
+# The hosts the section may name, Pluma's own: the page of the sign-in to another
+# music service, opened in the browser of the system. The server gives the others.
+MUSIC_HOSTS_ALLOWED = frozenset({"oauth.sckra.dev"})
 # The methods that show the text they are given. A literal with a letter in their
 # arguments is a text the user sees, which must be a key of the table instead.
 MUSIC_TEXT_SINKS = re.compile(
@@ -15810,6 +15811,10 @@ MUSIC_CHAT_EDITS = (
     (CONTEXT_VIEW,
      "                            new AudioPlayerAlert(LaunchActivity.instance, resourcesProvider).show();\n",
      f"                            {_SHEET}.create(LaunchActivity.instance, resourcesProvider).show(); // pluma\n"),
+    # The way back from the page of another music service (PlumaMusicSignIn); any other link goes on.
+    (LAUNCH_ACTIVITY,
+     "                    Uri data = intent.getData();\n",
+     "                    Uri data = org.telegram.pluma.music.PlumaMusicSignIn.take(intent.getData()); // pluma\n"),
     (LAUNCH_ACTIVITY,
      "                    fragment.showDialog(new AudioPlayerAlert(this, null));\n",
      f"                    {_SHEET}.open(fragment); // pluma: one player, however often it is asked for\n"),

@@ -4823,7 +4823,7 @@ class MusicTest(unittest.TestCase):
         self.assertEqual(strings["PlumaMusic"]["values-ru"], "Музыка")
         self.assertEqual(set(patch.MUSIC_FOLDERS.values()), set(self.FOLDERS))
         patch.check_music_sources(files, strings)
-        self.assertEqual(patch.MUSIC_HOSTS_ALLOWED, frozenset())
+        self.assertEqual(patch.MUSIC_HOSTS_ALLOWED, frozenset({"oauth.sckra.dev"}))
 
     def test_applies(self):
         with tempfile.TemporaryDirectory() as d:
@@ -5226,12 +5226,12 @@ class MusicSchemaTest(unittest.TestCase):
 
     def test_ids(self):
         # The kept copy is the server's: each id is the CRC32 of its line, all under the capability.
-        self.assertEqual(len([x for x in self.schema if x[0] == "constructor"]), 51)
-        self.assertEqual(len([x for x in self.schema if x[0] == "method"]), 30)
+        self.assertEqual(len([x for x in self.schema if x[0] == "constructor"]), 52)
+        self.assertEqual(len([x for x in self.schema if x[0] == "method"]), 34)
         for _, name, number, fields, result, capability in self.schema:
             with self.subTest(name=name):
                 self.assertEqual(f"{number:08x}", f"{tl_id(name, fields, result):08x}")
-                self.assertIn(capability, ("music 1", "music 2", "music 3"))
+                self.assertIn(capability, ("music 1", "music 2", "music 3", "music 4"))
         # The catalog has a class with the id of every line, and no other id.
         classes = re.findall(r"    public static class TL_(\w+) extends [\w.<>]+(?: implements MessageMediaPlumaMusic)? \{\n"
                              r"        public static final int constructor = 0x([0-9a-f]{8});\n", self.java)
@@ -5476,22 +5476,22 @@ public class Vector<T extends TLObject> extends TLObject {
     def test_capability_is_gated(self):
         # The build declares the section; 0 is a build that declares nothing.
         source = patch.music_sources()[patch.MUSIC_SCHEMA_JAVA]
-        self.assertEqual(patch.music_capability(source), 3)
-        for version in (0, 3):
+        self.assertEqual(patch.music_capability(source), 4)
+        for version in (0, 4):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as d:
                 tree = self.upstream(pathlib.Path(d))
-                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 3;", f"CAPABILITY = {version};"))
+                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 4;", f"CAPABILITY = {version};"))
                 patch.music_schema(tree)
                 patch.verify_music_schema(tree)
                 cpp = tree.read(patch.CONNECTIONS_CPP)
                 self.assertIn(f"    constexpr int32_t plumaMusicCapability = {version};\n    if (plumaMusicCapability > 0) {{\n", cpp)
                 self.assertEqual(cpp.count('objectValue->key = "pluma_music";'), 1)
                 # tgnet and the catalog say the same version.
-                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 3;", f"CAPABILITY = {3 - version};"))
+                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 4;", f"CAPABILITY = {4 - version};"))
                 with self.assertRaisesRegex(patch.PatchError, "does not say pluma_music once"):
                     patch.verify_music_schema(tree)
-        with self.assertRaisesRegex(patch.PatchError, "CAPABILITY 4, music/pluma_own.tl has"):
-            patch.music_capability(source.replace("CAPABILITY = 3;", "CAPABILITY = 4;"))
+        with self.assertRaisesRegex(patch.PatchError, "CAPABILITY 5, music/pluma_own.tl has"):
+            patch.music_capability(source.replace("CAPABILITY = 4;", "CAPABILITY = 5;"))
         with self.assertRaisesRegex(patch.PatchError, "0 definitions"):
             patch.music_capability("")
 
