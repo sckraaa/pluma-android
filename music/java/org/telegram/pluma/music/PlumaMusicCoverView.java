@@ -23,7 +23,10 @@ import android.text.TextUtils;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.ImageLocation;
+import org.telegram.messenger.MediaController;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
+import org.telegram.messenger.audioinfo.AudioInfo;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BackupImageView;
@@ -54,6 +57,21 @@ class PlumaMusicCoverView extends BackupImageView {
 
     void set(TL_plumaMusic.TL_plumaMusicTrack track, int side, float radius) {
         set(track.cover, track, side, radius, false, new Drawn(null, null, R.drawable.files_music));
+    }
+
+    // The picture of any music the app plays: the one inside of the file, or the file's thumb.
+    void set(MessageObject message, int side, float radius) {
+        final Drawn drawn = new Drawn(null, null, R.drawable.files_music);
+        getImageReceiver().setCurrentAccount(message.currentAccount);
+        set(null, message, side, radius, false, drawn);
+        final AudioInfo info = MediaController.getInstance().isPlayingMessage(message) ? MediaController.getInstance().getAudioInfo() : null;
+        final TLRPC.Document document = message.getDocument();
+        final TLRPC.PhotoSize thumb = document == null ? null : FileLoader.getClosestPhotoSizeWithSize(document.thumbs, dp(side));
+        if (info != null && info.getCover() != null) {
+            setImageBitmap(info.getCover());
+        } else if (thumb instanceof TLRPC.TL_photoSize || thumb instanceof TLRPC.TL_photoSizeProgressive) {
+            setImage(ImageLocation.getForDocument(thumb, document), side + "_" + side, null, null, drawn, message);
+        }
     }
 
     void set(TLRPC.Photo photo, Object parent, int side, float radius, boolean round, Drawable drawn) {

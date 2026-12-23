@@ -15028,7 +15028,8 @@ def verify_music_schema(tree):
 #   does (ADR 0077, section 12).
 # - The player's screen (AudioPlayerAlert) shows where the queue is from, offers no menu
 #   of a file, and says that a track is being prepared; so does the strip at the top of
-#   the screens (FragmentContextView).
+#   the screens (FragmentContextView), which leaves the music to the section's own bar
+#   in the section (PlumaMusicMiniPlayer).
 # - updatePlumaMusicLibrary and updatePlumaUserListening go to the section.
 MAIN_TABS = f"{JAVA}/ui/MainTabsActivity.java"
 MUSIC_SERVICE = f"{JAVA}/messenger/MusicPlayerService.java"
@@ -15292,7 +15293,15 @@ MUSIC_APP_EDITS = (
      "    private void checkPlayer(boolean create) {\n",
      "    private boolean lastPlumaWaits; // pluma: a track of the Music section waited for its file\n"
      "\n"
+     "    // pluma: the screens of the Music section show the music that plays in a bar of their own\n"
+     "    protected boolean isShownElsewhere(MessageObject playing) {\n"
+     "        return false;\n"
+     "    }\n"
+     "\n"
      "    private void checkPlayer(boolean create) {\n"),
+    (CONTEXT_VIEW,
+     "        if (messageObject == null || messageObject.getId() == 0 || messageObject.isVideo()) {\n",
+     "        if (messageObject == null || messageObject.getId() == 0 || messageObject.isVideo() || isShownElsewhere(messageObject)) { // pluma\n"),
     # The library changed on another device.
     (MESSAGES_CONTROLLER,
      "                    } else if (baseUpdate instanceof TL_update.TL_updateSavedGifs) {\n",
