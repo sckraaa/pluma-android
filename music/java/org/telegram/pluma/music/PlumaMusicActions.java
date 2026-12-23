@@ -148,6 +148,11 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
         }
     }
 
+    void removeDownload(PlumaMusicDownloads.Collection collection) {
+        PlumaMusicDownloads.getInstance(account()).remove(collection);
+        done(R.string.PlumaMusicDownloadRemoved);
+    }
+
     private void failed(String error) {
         PlumaMusicUi.wrong();
         bulletins().createErrorBulletin(PlumaMusicApi.message(error, R.string.PlumaMusicActionFailed)).show();

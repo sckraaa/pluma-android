@@ -173,7 +173,7 @@ final class PlumaMusicPages {
         };
     }
 
-    // Every track of an album, a playlist or a chart.
+    // Every track of an album, a playlist, a chart or the liked ones.
     static void all(int account, PlumaMusicItem item, Utilities.Callback2<List<TL_plumaMusic.TL_plumaMusicTrack>, String> done) {
         final ArrayList<TL_plumaMusic.TL_plumaMusicTrack> tracks = new ArrayList<>();
         final PlumaMusicPages pages;
@@ -189,6 +189,9 @@ final class PlumaMusicPages {
                 break;
             case CHART:
                 pages = chart((TL_plumaMusic.PlumaMusicChart) item.source);
+                break;
+            case LIKED:
+                pages = library(new TL_plumaMusic.TL_plumaMusicFilterTracks());
                 break;
             default:
                 done.run(item.tracks == null ? tracks : item.tracks, null);

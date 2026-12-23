@@ -42,6 +42,10 @@ public final class PlumaMusicRulesTest {
         }
         check(waited > 100 * 1000 && waited <= PlumaMusicRules.GIVE_UP_MS, "given up after " + waited);
         check(attempt < 60, attempt + " requests are more than the server lets through at once");
+        check(PlumaMusicRules.downloadGap(12, 5000) == 0, "an album is downloaded without pauses");
+        check(PlumaMusicRules.downloadGap(2000, 5000) == 10_000, "a long list spares the source");
+        check(PlumaMusicRules.downloadGap(2000, 300) == 0, "what the server keeps costs the source nothing");
+        check(PlumaMusicRules.estimate(200 * 60) == 328_500_000L, "the size of 200 minutes");
         check(PlumaMusicRules.afterError("MUSIC_TRACK_UNAVAILABLE", 1, 0) == PlumaMusicRules.GONE, "no recording");
         check(PlumaMusicRules.afterError("MUSIC_TRACK_INVALID", 1, 0) == PlumaMusicRules.GONE, "no track");
         check(PlumaMusicRules.afterError("MUSIC_UNAVAILABLE", 1, 0) == PlumaMusicRules.FAILED, "the music is away");
