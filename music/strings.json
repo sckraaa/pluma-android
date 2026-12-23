@@ -2291,6 +2291,48 @@
     },
     {
       "keys": {
+        "android": "PlumaMusicNoClip",
+        "ios": "Pluma.Music.NoClip",
+        "macos": "Pluma.Music.NoClip",
+        "tdesktop": "lng_pluma_music_no_clip",
+        "webk": "Pluma.Music.NoClip"
+      },
+      "text": {
+        "en": "This track has no music video.",
+        "ar": "لا يوجد فيديو لهذه الأغنية.",
+        "de": "Zu diesem Titel gibt es kein Musikvideo.",
+        "es": "Esta canción no tiene videoclip.",
+        "it": "Questo brano non ha un videoclip.",
+        "ko": "이 곡에는 뮤직비디오가 없습니다.",
+        "nl": "Dit nummer heeft geen videoclip.",
+        "pt-br": "Esta faixa não tem videoclipe.",
+        "ru": "У этого трека нет клипа.",
+        "uk": "У цього треку немає кліпу."
+      }
+    },
+    {
+      "keys": {
+        "android": "PlumaMusicComment",
+        "ios": "Pluma.Music.Comment",
+        "macos": "Pluma.Music.Comment",
+        "tdesktop": "lng_pluma_music_comment",
+        "webk": "Pluma.Music.Comment"
+      },
+      "text": {
+        "en": "Comment…",
+        "ar": "تعليق…",
+        "de": "Kommentar…",
+        "es": "Comentario…",
+        "it": "Commento…",
+        "ko": "댓글…",
+        "nl": "Opmerking…",
+        "pt-br": "Comentário…",
+        "ru": "Комментарий…",
+        "uk": "Коментар…"
+      }
+    },
+    {
+      "keys": {
         "android": "PlumaMusicDownload",
         "ios": "Pluma.Music.Download",
         "macos": "Pluma.Music.Download",

@@ -250,6 +250,7 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         bar = new PlumaMusicBar(context, resourceProvider, getBaseSimpleGlass().factory, this::setSection);
         contentView.addView(bar, PlumaMusicUi.at(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, true, Gravity.CENTER_VERTICAL, 0, 0, 1, 0));
         bar.show(section != Section.SEARCH, false);
+        bar.setTarget(section == Section.LIBRARY ? 1 : 0);
         header.setSection(section, false);
         ViewCompat.setOnApplyWindowInsetsListener(fragmentView, this::onWindowInsets);
         listView.adapter.update(false);
@@ -305,6 +306,7 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
     }
 
     private void turn(float to, float velocity) {
+        bar.setTarget(to);
         if (pageAnimator != null) {
             pageAnimator.cancel();
         }

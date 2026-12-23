@@ -15441,6 +15441,16 @@ MUSIC_PLAYBACK_METHODS = (
 
 MUSIC_CHAT_EDITS = (
     # The player.
+    # A clip that the device cannot play gives its place back to the sound of the track.
+    (MEDIA_CONTROLLER,
+     "                    public void onError(VideoPlayer player, Exception e) {\n"
+     "\n"
+     "                    }\n",
+     "                    public void onError(VideoPlayer player, Exception e) {\n"
+     "                        if (tag == playerNum) { // pluma\n"
+     "                            org.telegram.pluma.music.PlumaMusicPlayer.failed(messageObject);\n"
+     "                        }\n"
+     "                    }\n"),
     (MEDIA_CONTROLLER,
      "    public void loadMoreMusic() {\n",
      MUSIC_PLAYBACK_METHODS +
@@ -15788,6 +15798,11 @@ MUSIC_CHAT_EDITS = (
      "        if (plumaTimecode != null) { // pluma: what played before the timecode was chosen comes back\n"
      "            plumaTimecode.end();\n"
      "        }\n"),
+    # The hint of the comment, of one word: beside the button to send the longer one of some
+    # languages takes two lines.
+    (SHARE_ALERT,
+     "        commentTextView.setHint(LocaleController.getString(R.string.ShareComment));\n",
+     "        commentTextView.setHint(LocaleController.getString(R.string.PlumaMusicComment)); // pluma\n"),
     # The screen of the player.
     (CONTEXT_VIEW,
      "                            new AudioPlayerAlert(activity, resourcesProvider).show();\n",
@@ -15797,7 +15812,7 @@ MUSIC_CHAT_EDITS = (
      f"                            {_SHEET}.create(LaunchActivity.instance, resourcesProvider).show(); // pluma\n"),
     (LAUNCH_ACTIVITY,
      "                    fragment.showDialog(new AudioPlayerAlert(this, null));\n",
-     f"                    fragment.showDialog({_SHEET}.create(this, null)); // pluma\n"),
+     f"                    {_SHEET}.open(fragment); // pluma: one player, however often it is asked for\n"),
     (CHAT_ACTIVITY,
      "                    showDialog(new AudioPlayerAlert(getContext(), themeDelegate));\n",
      f"                    showDialog({_SHEET}.create(getContext(), themeDelegate)); // pluma\n"),

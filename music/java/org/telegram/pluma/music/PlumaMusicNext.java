@@ -166,6 +166,27 @@ final class PlumaMusicNext extends LinearLayout {
         return now;
     }
 
+    // The covers of what plays next are asked for when it is known, not when the list is opened.
+    static void prepareCovers() {
+        final ArrayList<TL_plumaMusic.TL_plumaMusicTrack> tracks = new ArrayList<>();
+        int account = -1;
+        for (MessageObject message : upcoming()) {
+            final PlumaMusicFile file = PlumaMusicFile.of(message);
+            if (file != null) {
+                account = message.currentAccount;
+                tracks.add(file.track);
+            }
+            if (tracks.size() == AHEAD) {
+                break;
+            }
+        }
+        if (account >= 0) {
+            PlumaMusicCovers.getInstance(account).prepare(tracks);
+        }
+    }
+
+    private static final int AHEAD = 40;
+
     // The order after a move or a removal, given to the player.
     private void apply() {
         final MediaController controller = MediaController.getInstance();
@@ -276,6 +297,7 @@ final class PlumaMusicNext extends LinearLayout {
             addView(cover, PlumaMusicUi.at(44, 44, false, Gravity.CENTER_VERTICAL, 28, 0, 0, 0));
             title = PlumaMusicUi.textView(context, 16, false, 1);
             title.setTextColor(ink);
+            PlumaMusicUi.glide(title, true);
             addView(title, PlumaMusicUi.at(LayoutHelper.MATCH_PARENT, 22, false, Gravity.TOP, 84, 8, 60, 0));
             performer = PlumaMusicUi.textView(context, 14, false, 1);
             performer.setTextColor(Theme.multAlpha(ink, 0.6f));
@@ -299,7 +321,9 @@ final class PlumaMusicNext extends LinearLayout {
             } else {
                 cover.set(null, null, 44, 6, false, new PlumaMusicCoverView.Drawn(null, null, R.drawable.files_music));
             }
-            title.setText(message.getMusicTitle());
+            if (!android.text.TextUtils.equals(title.getText(), message.getMusicTitle())) {
+                title.setText(message.getMusicTitle());
+            }
             performer.setText(message.getMusicAuthor());
             setContentDescription(message.getMusicTitle() + ", " + message.getMusicAuthor());
         }

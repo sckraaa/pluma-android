@@ -184,7 +184,12 @@ final class PlumaMusicHeader extends FrameLayout implements NotificationCenter.N
         }
     }
 
+    // One in the place of the other: nothing in the header moves up or down.
     private static void show(View view, boolean shown, boolean animated) {
+        if (shown == (view.getTag() != null) && animated) {
+            return;
+        }
+        view.setTag(shown ? view : null);
         view.animate().cancel();
         if (!animated) {
             view.setAlpha(shown ? 1 : 0);
@@ -192,10 +197,7 @@ final class PlumaMusicHeader extends FrameLayout implements NotificationCenter.N
             return;
         }
         view.setVisibility(VISIBLE);
-        if (shown) {
-            view.setTranslationY(dp(10));
-        }
-        view.animate().alpha(shown ? 1 : 0).translationY(shown ? 0 : -dp(10)).setDuration(200).setInterpolator(CubicBezierInterpolator.DEFAULT).withEndAction(() -> {
+        view.animate().alpha(shown ? 1 : 0).setDuration(200).setInterpolator(CubicBezierInterpolator.DEFAULT).withEndAction(() -> {
             if (!shown) {
                 view.setVisibility(INVISIBLE);
             }

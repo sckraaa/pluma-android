@@ -344,7 +344,7 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
 
     // Sending to chats, by the app's own window.
     void share(PlumaMusicItem item) {
-        PlumaMusicShare.open(screen.getContext(), over == null ? screen : null, item, screen.getResourceProvider());
+        PlumaMusicShare.open(screen.getContext(), over == null ? screen : null, this::bulletins, item, screen.getResourceProvider());
     }
 
     // Keeping tracks on the device, or taking them off it.

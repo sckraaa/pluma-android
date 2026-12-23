@@ -114,7 +114,7 @@ public final class PlumaMusicChat {
             @Override
             protected void onSend(androidx.collection.LongSparseArray<TLRPC.Dialog> dids, int count, TLRPC.TL_forumTopic topic, boolean showToast) {
                 if (showToast) {
-                    PlumaMusicShare.sent(chat, chat.getCurrentAccount(), dids);
+                    PlumaMusicShare.sent(org.telegram.ui.Components.BulletinFactory.of(chat), chat.getCurrentAccount(), dids);
                 }
             }
         });

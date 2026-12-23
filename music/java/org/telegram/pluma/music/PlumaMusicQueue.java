@@ -204,5 +204,6 @@ public final class PlumaMusicQueue extends MessagesController.SavedMusicList {
 
     private void changed() {
         NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.musicListLoaded, this);
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(PlumaMusicNext::prepareCovers);
     }
 }

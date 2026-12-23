@@ -13,9 +13,11 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SendMessagesHelper;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.Bulletin;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ShareAlert;
 
@@ -30,8 +32,9 @@ public final class PlumaMusicShare {
     }
 
     // Opens the window for a track, an album or a playlist of the section. shown is the fragment
-    // under it, null over the player. It sends for the selected account, whoever the player plays for.
-    static void open(Context context, BaseFragment shown, PlumaMusicItem item, Theme.ResourcesProvider resourcesProvider) {
+    // under it, null over the player; notices is where the user is told that it is sent, over what
+    // is on the screen. It sends for the selected account, whoever the player plays for.
+    static void open(Context context, BaseFragment shown, Utilities.Callback0Return<BulletinFactory> notices, PlumaMusicItem item, Theme.ResourcesProvider resourcesProvider) {
         final TLRPC.MessageMedia media = PlumaMusicMedia.of(item, 0);
         if (media == null) {
             return;
@@ -42,7 +45,7 @@ public final class PlumaMusicShare {
             @Override
             protected void onSend(androidx.collection.LongSparseArray<TLRPC.Dialog> dids, int count, TLRPC.TL_forumTopic topic, boolean showToast) {
                 if (showToast) {
-                    sent(shown, account, dids);
+                    sent(notices.run(), account, dids);
                 }
             }
         };
@@ -53,7 +56,7 @@ public final class PlumaMusicShare {
         }
     }
 
-    static void sent(BaseFragment shown, int account, androidx.collection.LongSparseArray<TLRPC.Dialog> chats) {
+    static void sent(BulletinFactory notices, int account, androidx.collection.LongSparseArray<TLRPC.Dialog> chats) {
         final ArrayList<String> names = new ArrayList<>();
         for (int i = 0; i < chats.size(); i++) {
             names.add(DialogObject.getName(account, chats.valueAt(i).id));
@@ -61,7 +64,11 @@ public final class PlumaMusicShare {
         final long first = chats.valueAt(0).id;
         final String text = chats.size() == 1 && first == UserConfig.getInstance(account).getClientUserId() ? LocaleController.getString(R.string.FwdMessageToSavedMessages)
                 : LocaleController.formatString(first > 0 ? R.string.FwdMessageToUser : R.string.FwdMessageToGroup, String.join(", ", names));
-        (shown == null ? BulletinFactory.global() : BulletinFactory.of(shown)).createSimpleBulletin(R.raw.forward, AndroidUtilities.replaceTags(text)).show();
+        PlumaMusicUi.done();
+        final Bulletin notice = notices.createSimpleBulletin(R.raw.forward, AndroidUtilities.replaceTags(text));
+        // The window of sharing is still there and hides what is told when it goes.
+        notice.hideAfterBottomSheet = false;
+        notice.show();
     }
 
     // --- What the app asks (ci/patch.py) ---

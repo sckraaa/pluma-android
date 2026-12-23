@@ -21,7 +21,7 @@ final class PlumaMusicCovers {
     // When a page is read again for the pictures of its albums and artists, which cannot be asked for
     // one by one.
     static final long[] PAGE_AFTER_MS = {2500, 6000, 12000};
-    private static final long[] AFTER_MS = {1200, 2500, 5000, 10000};
+    private static final long[] AFTER_MS = {600, 1500, 3000, 6000, 12000, 25000};
     private static final int MOST_KEPT = 1000, MOST_ASKED = 100;
 
     // Main thread only.
@@ -68,6 +68,9 @@ final class PlumaMusicCovers {
         if (of == null) {
             wanted.put(track.id, of = new Wanted());
         }
+        if (of.tries >= AFTER_MS.length) {
+            of.tries = 0; // it is wanted again
+        }
         if (!of.tracks.contains(track)) {
             of.tracks.add(track);
         }
@@ -76,6 +79,16 @@ final class PlumaMusicCovers {
         }
         plan();
     }
+
+    // Asks for the covers of tracks that will be shown later, so that they are there by then.
+    void prepare(List<TL_plumaMusic.TL_plumaMusicTrack> tracks) {
+        for (TL_plumaMusic.TL_plumaMusicTrack track : tracks) {
+            want(track, AHEAD);
+        }
+    }
+
+    private static final Waiter AHEAD = () -> {
+    };
 
     void forget(TL_plumaMusic.TL_plumaMusicTrack track, Waiter waiter) {
         final Wanted of = wanted.get(track.id);
@@ -127,8 +140,20 @@ final class PlumaMusicCovers {
                     }
                 }
             }
+            dropAsked();
             plan();
         });
+    }
+
+    // What has been asked for often enough and nobody shows is asked for again only when it is wanted.
+    private void dropAsked() {
+        final java.util.Iterator<Wanted> each = wanted.values().iterator();
+        while (each.hasNext()) {
+            final Wanted of = each.next();
+            if (of.tries >= AFTER_MS.length && (of.waiters.isEmpty() || of.waiters.size() == 1 && of.waiters.get(0) == AHEAD)) {
+                each.remove();
+            }
+        }
     }
 
     private void take(TL_plumaMusic.TL_plumaMusicTrack answer) {
