@@ -52,6 +52,24 @@ public final class PlumaMusicRules {
         return waited + delay > GIVE_UP_MS ? FAILED : delay;
     }
 
+    // A list longer than this is downloaded at a walk: every track of it is asked of the server's source,
+    // which shuts out an address that asks for too much, and the music stops for everybody.
+    public static final int LONG_LIST = 50;
+    private static final long LONG_LIST_GAP_MS = 10 * 1000;
+    // An answer as quick as this came from what the server keeps, and cost its source nothing.
+    private static final long KEPT_ANSWER_MS = 1000;
+
+    // The least time between the starts of two downloads. waiting is how many are still to come,
+    // answered how long the server took to give the file of the last one.
+    public static long downloadGap(int waiting, long answered) {
+        return waiting <= LONG_LIST || answered < KEPT_ANSWER_MS ? 0 : LONG_LIST_GAP_MS;
+    }
+
+    // About how many bytes so many seconds take: the average of the server's files (219 kbit/s).
+    public static long estimate(long seconds) {
+        return Math.max(0, seconds) * 219_000 / 8;
+    }
+
     // The seconds of a FLOOD_WAIT_X, 0 for any other error.
     public static int floodWait(String error) {
         if (error == null || !error.startsWith(FLOOD_WAIT)) {

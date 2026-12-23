@@ -46,6 +46,11 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
 
     // So many at a time: a playlist is not a race for the server.
     private static final int AT_ONCE = 2;
+    // What is left free on the device whatever is downloaded.
+    private static final long RESERVED_SPACE = 200L * 1024 * 1024;
+    // The index of a long list is a few megabytes: it is written once in this time, not after every track.
+    private static final int LONG_INDEX = 100;
+    private static final long INDEX_EVERY_MS = 30 * 1000;
     private static final String FOLDER = "pluma_music";
     private static final String INDEX = "index.json";
 
@@ -84,6 +89,8 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         private String loading;
         private int attempts;
         private long askedAt;
+        // The track as the index has it.
+        private String written;
 
         private Entry(TL_plumaMusic.TL_plumaMusicTrack track, State state, long size) {
             this.track = track;
@@ -92,7 +99,8 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         }
     }
 
-    // An album or a playlist that was downloaded as a whole: its page opens without a network.
+    // An album, a playlist or the liked tracks downloaded as a whole: their page opens without a network.
+    // The liked ones have no source, for they are no object of the server's.
     static final class Collection {
         final TLObject source;
         final ArrayList<Long> tracks;
@@ -103,7 +111,7 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         }
 
         PlumaMusicItem item() {
-            return source instanceof TL_plumaMusic.TL_plumaMusicAlbum ? PlumaMusicItem.of((TL_plumaMusic.TL_plumaMusicAlbum) source)
+            return source == null ? PlumaMusicItem.own(PlumaMusicItem.Kind.LIKED) : source instanceof TL_plumaMusic.TL_plumaMusicAlbum ? PlumaMusicItem.of((TL_plumaMusic.TL_plumaMusicAlbum) source)
                     : PlumaMusicItem.of((TL_plumaMusic.TL_plumaMusicPlaylist) source);
         }
     }
@@ -135,6 +143,9 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
     }
 
     private void stop() {
+        if (writeLater) {
+            write();
+        }
         stopped = true;
         final NotificationCenter center = NotificationCenter.getInstance(account);
         center.removeObserver(this, NotificationCenter.fileLoaded);
@@ -196,6 +207,29 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
             all &= state == State.DONE || state == State.NONE && track.unavailable;
         }
         return all && any ? State.DONE : State.NONE;
+    }
+
+    // The state of what was downloaded as a whole, by its own list: the page may show only a part of it.
+    // A recording the source no longer has is not waited for.
+    State stateOf(Collection collection) {
+        boolean all = true, any = false;
+        for (long id : collection.tracks) {
+            final Entry entry = entries.get(id);
+            if (entry != null && (entry.state == State.WAITING || entry.state == State.LOADING)) {
+                return State.LOADING;
+            }
+            any |= entry != null && entry.state == State.DONE;
+            all &= entry != null && (entry.state == State.DONE || entry.track.unavailable);
+        }
+        return all && any ? State.DONE : State.NONE;
+    }
+
+    float progressOf(Collection collection) {
+        float sum = 0;
+        for (long id : collection.tracks) {
+            sum += stateOf(id) == State.DONE ? 1 : progressOf(id);
+        }
+        return collection.tracks.isEmpty() ? 0 : sum / collection.tracks.size();
     }
 
     // The file of a track, null when it is not on the device.
@@ -294,7 +328,7 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
     }
 
     Collection collection(PlumaMusicItem item) {
-        return collections.get(key(item.kind == PlumaMusicItem.Kind.ALBUM, item.id));
+        return collections.get(key(item));
     }
 
     // Its tracks that are on the device, in its order.
@@ -313,6 +347,15 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         long size = 0;
         for (Entry entry : entries.values()) {
             size += entry.state == State.DONE ? entry.size : 0;
+        }
+        return size;
+    }
+
+    long size(Collection collection) {
+        long size = 0;
+        for (long id : collection.tracks) {
+            final Entry entry = entries.get(id);
+            size += entry != null && entry.state == State.DONE ? entry.size : 0;
         }
         return size;
     }
@@ -341,8 +384,12 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         return limit == 0 || taken <= limit;
     }
 
+    private static boolean hasSpace(long size) {
+        return ApplicationLoader.getFilesDirFixed().getUsableSpace() - size >= RESERVED_SPACE;
+    }
+
     // Nothing more fits: the rest would only say the same. The files on their way still come.
-    private void full() {
+    private void full(int why) {
         for (Entry entry : entries.values()) {
             if (entry.state == State.WAITING || entry.state == State.LOADING && entry.file == null) {
                 entry.state = State.FAILED;
@@ -350,28 +397,31 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         }
         write();
         changed();
-        BulletinFactory.global().createErrorBulletin(LocaleController.getString(R.string.PlumaMusicDownloadLimit)).show();
+        BulletinFactory.global().createErrorBulletin(LocaleController.getString(why)).show();
     }
 
-    private static String key(boolean album, long id) {
-        return (album ? "album " : "playlist ") + id;
+    private static String key(PlumaMusicItem item) {
+        return item.kind == PlumaMusicItem.Kind.LIKED ? "liked" : (item.kind == PlumaMusicItem.Kind.ALBUM ? "album " : "playlist ") + item.id;
     }
 
     // --- Changing it ---
 
-    // collection is the album or the playlist the tracks are, null for tracks by themselves.
+    // collection is the album, the playlist or the liked ones the tracks are, null for tracks by themselves.
     void download(List<TL_plumaMusic.TL_plumaMusicTrack> tracks, PlumaMusicItem collection) {
         final ArrayList<Long> ids = new ArrayList<>();
+        final boolean liked = collection != null && collection.kind == PlumaMusicItem.Kind.LIKED;
         for (TL_plumaMusic.TL_plumaMusicTrack track : tracks) {
-            ids.add(track.id);
             final Entry entry = entries.get(track.id);
+            if (!liked || !track.unavailable || entry != null) {
+                ids.add(track.id);
+            }
             if (entry == null ? !track.unavailable : entry.state == State.FAILED) {
                 entries.remove(track.id);
                 entries.put(track.id, new Entry(track, State.WAITING, 0));
             }
         }
-        if (collection != null && (collection.kind == PlumaMusicItem.Kind.ALBUM || collection.kind == PlumaMusicItem.Kind.PLAYLIST)) {
-            collections.put(key(collection.kind == PlumaMusicItem.Kind.ALBUM, collection.id), new Collection((TLObject) collection.source, ids));
+        if (liked || collection != null && (collection.kind == PlumaMusicItem.Kind.ALBUM || collection.kind == PlumaMusicItem.Kind.PLAYLIST)) {
+            collections.put(key(collection), new Collection(liked ? null : (TLObject) collection.source, ids));
         }
         write();
         changed();
@@ -401,6 +451,32 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         next();
     }
 
+    // The rest of it is not downloaded; what has come stays, for it may have taken hours.
+    void stop(Collection collection) {
+        remove(collection, false);
+    }
+
+    void remove(Collection collection) {
+        remove(collection, true);
+    }
+
+    // What another downloaded list has too stays with it.
+    private void remove(Collection collection, boolean done) {
+        collections.values().remove(collection);
+        final HashSet<Long> others = new HashSet<>();
+        for (Collection other : collections.values()) {
+            others.addAll(other.tracks);
+        }
+        final ArrayList<TL_plumaMusic.TL_plumaMusicTrack> tracks = new ArrayList<>();
+        for (long id : collection.tracks) {
+            final Entry entry = entries.get(id);
+            if (entry != null && (done || entry.state != State.DONE) && !others.contains(id)) {
+                tracks.add(entry.track);
+            }
+        }
+        remove(tracks);
+    }
+
     void removeAll() {
         final ArrayList<TL_plumaMusic.TL_plumaMusicTrack> all = new ArrayList<>();
         for (Entry entry : entries.values()) {
@@ -411,16 +487,26 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
 
     // --- Loading ---
 
+    private long startedAt, answered;
+
     private void next() {
+        AndroidUtilities.cancelRunOnUIThread(nextLater);
         if (stopped) {
             return;
         }
-        int loading = 0;
+        int loading = 0, waiting = 0;
         for (Entry entry : entries.values()) {
             loading += entry.state == State.LOADING ? 1 : 0;
+            waiting += entry.state == State.WAITING ? 1 : 0;
         }
+        final long now = SystemClock.elapsedRealtime(), wait = startedAt + PlumaMusicRules.downloadGap(waiting, answered) - now;
+        if (waiting > 0 && loading < AT_ONCE && startedAt > 0 && wait > 0) {
+            AndroidUtilities.runOnUIThread(nextLater, wait);
+            return;
+        }
+        final int atOnce = waiting > PlumaMusicRules.LONG_LIST ? 1 : AT_ONCE;
         for (Entry entry : entries.values()) {
-            if (loading >= AT_ONCE) {
+            if (loading >= atOnce) {
                 break;
             }
             if (entry.state == State.WAITING) {
@@ -428,11 +514,13 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
                 entry.state = State.LOADING;
                 entry.progress = 0;
                 entry.attempts = 0;
-                entry.askedAt = SystemClock.elapsedRealtime();
+                entry.askedAt = startedAt = now;
                 ask(entry);
             }
         }
     }
+
+    private final Runnable nextLater = this::next;
 
     private boolean isLoading(Entry entry) {
         return !stopped && entries.get(entry.track.id) == entry && entry.state == State.LOADING;
@@ -447,11 +535,17 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
                 return;
             }
             if (answer != null && answer.document != null && answer.document.id != 0) {
+                answered = SystemClock.elapsedRealtime() - entry.askedAt;
                 load(entry, answer.document);
                 return;
             }
             final long wait = PlumaMusicRules.afterError(answer != null ? PlumaMusicRules.UNAVAILABLE : error, ++entry.attempts, SystemClock.elapsedRealtime() - entry.askedAt);
             if (wait < 0) {
+                answered = Long.MAX_VALUE; // the source was asked
+                if (wait == PlumaMusicRules.GONE) {
+                    entry.track.unavailable = true;
+                    entry.written = null;
+                }
                 failed(entry);
             } else {
                 AndroidUtilities.runOnUIThread(() -> {
@@ -466,7 +560,13 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
     private void load(Entry entry, TLRPC.Document document) {
         if (!fits(entry, document.size)) {
             entry.file = null;
-            full();
+            full(R.string.PlumaMusicDownloadLimit);
+            return;
+        }
+        // The app's cache has the file first, and the copy is made beside it.
+        if (!hasSpace(2 * document.size)) {
+            entry.file = null;
+            full(R.string.PlumaMusicDownloadNoSpace);
             return;
         }
         entry.file = PlumaMusicFile.of(PlumaMusicMessage.of(account, entry.track));
@@ -494,7 +594,7 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         entry.state = State.FAILED;
         entry.file = null;
         entry.loading = null;
-        write();
+        writeSoon();
         changed();
         next();
     }
@@ -540,7 +640,7 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
                 // The order of the index is that of the downloads.
                 entries.remove(entry.track.id);
                 entries.put(entry.track.id, entry);
-                write();
+                writeSoon();
                 changed();
                 next();
                 words();
@@ -600,17 +700,42 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         return new SerializedData(Utilities.hexToBytes(hex));
     }
 
+    private boolean writeLater;
+
+    // A file that came is written into the index with those that came after it. An app that is ended
+    // before that downloads them again.
+    private void writeSoon() {
+        if (entries.size() <= LONG_INDEX) {
+            write();
+        } else if (!writeLater) {
+            writeLater = true;
+            AndroidUtilities.runOnUIThread(() -> {
+                if (writeLater && !stopped) {
+                    write();
+                }
+            }, INDEX_EVERY_MS);
+        }
+    }
+
     private void write() {
+        writeLater = false;
         final JSONObject index = new JSONObject();
         try {
             final JSONArray tracks = new JSONArray();
             for (Entry entry : entries.values()) {
-                tracks.put(new JSONObject().put("track", write(entry.track)).put("size", entry.size)
+                if (entry.written == null) {
+                    entry.written = write(entry.track);
+                }
+                tracks.put(new JSONObject().put("track", entry.written).put("size", entry.size)
                         .put("state", entry.state == State.LOADING ? State.WAITING.name() : entry.state.name()));
             }
             index.put("tracks", tracks);
             final JSONArray lists = new JSONArray();
             for (Collection collection : collections.values()) {
+                if (collection.source == null) {
+                    lists.put(new JSONObject().put("liked", true).put("tracks", new JSONArray(collection.tracks)));
+                    continue;
+                }
                 lists.put(new JSONObject().put("album", collection.source instanceof TL_plumaMusic.TL_plumaMusicAlbum)
                         .put("source", write(collection.source)).put("tracks", new JSONArray(collection.tracks)));
             }
@@ -672,17 +797,19 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
             final JSONArray lists = index.getJSONArray("collections");
             for (int i = 0; i < lists.length(); i++) {
                 final JSONObject saved = lists.getJSONObject(i);
-                final SerializedData data = open(saved.getString("source"));
-                final boolean album = saved.getBoolean("album");
-                final TLObject source = album ? TL_plumaMusic.TL_plumaMusicAlbum.TLdeserialize(data, data.readInt32(true), true)
-                        : TL_plumaMusic.TL_plumaMusicPlaylist.TLdeserialize(data, data.readInt32(true), true);
+                TLObject source = null;
+                if (!saved.optBoolean("liked")) {
+                    final SerializedData data = open(saved.getString("source"));
+                    source = saved.getBoolean("album") ? TL_plumaMusic.TL_plumaMusicAlbum.TLdeserialize(data, data.readInt32(true), true)
+                            : TL_plumaMusic.TL_plumaMusicPlaylist.TLdeserialize(data, data.readInt32(true), true);
+                }
                 final ArrayList<Long> ids = new ArrayList<>();
                 final JSONArray list = saved.getJSONArray("tracks");
                 for (int j = 0; j < list.length(); j++) {
                     ids.add(list.getLong(j));
                 }
                 final Collection collection = new Collection(source, ids);
-                collections.put(key(album, collection.item().id), collection);
+                collections.put(key(collection.item()), collection);
             }
         } catch (Exception e) {
             FileLog.e(e); // an index that cannot be read is an empty one: the music is downloaded again
