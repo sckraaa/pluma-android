@@ -54,6 +54,15 @@ final class PlumaMusicApi {
         if (PlumaMusicRules.PREPARING.equals(error)) {
             return LocaleController.getString(R.string.PlumaMusicPreparingLong);
         }
+        if (PlumaMusicRules.LINK_INVALID.equals(error)) {
+            return LocaleController.getString(R.string.PlumaMusicTransferLinkInvalid);
+        }
+        if (PlumaMusicRules.FILE_INVALID.equals(error)) {
+            return LocaleController.getString(R.string.PlumaMusicTransferFileInvalid);
+        }
+        if (PlumaMusicRules.TRANSFERS_TOO_MUCH.equals(error)) {
+            return LocaleController.getString(R.string.PlumaMusicTransferTooMany);
+        }
         return LocaleController.getString(other);
     }
 }

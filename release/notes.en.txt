@@ -1,1 +1,1 @@
-A big update: a new interface and a new recorder for round videos, with pause, preview and trimming. Every Premium feature is now available to everyone.
+The Music section: listen, build playlists and share tracks right in your chats. Playlists can now be moved from Spotify, Apple Music and YouTube Music. Sound is up to 256 kbps, a song can be found by a line from its lyrics, and a swipe on the mini player changes the track.
