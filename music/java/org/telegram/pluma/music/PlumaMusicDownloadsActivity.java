@@ -18,13 +18,13 @@ import java.util.List;
 // playlists that were downloaded as a whole and every track. It needs no network. The library and
 // "Data and Storage" lead here.
 public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements PlumaMusicDownloads.Listener {
-    private static final int REMOVE_ALL = 1, LIMIT = 2;
     // A gigabyte of upstream's sizes (AndroidUtilities.formatFileSize), so that the limits read as whole numbers.
     private static final long GIGABYTE = 1024L * 1024 * 1000;
     private static final long[] LIMITS = {0, GIGABYTE, 5 * GIGABYTE, 10 * GIGABYTE, 50 * GIGABYTE};
 
     private PlumaMusicCells.StateView state;
-    private PlumaMusicCells.PlayButtons buttons;
+    private final PlumaMusicItem playlist = PlumaMusicItem.own(PlumaMusicItem.Kind.DOWNLOADS);
+    private View moreButton;
     private List<PlumaMusicDownloads.Entry> done = new ArrayList<>(), coming = new ArrayList<>();
 
     private PlumaMusicDownloads downloads() {
@@ -34,7 +34,7 @@ public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements Plu
     // How much the music of the account takes, for "Data and Storage".
     public static String size(int account) {
         final long size = PlumaMusicDownloads.getInstance(account).size();
-        return size == 0 ? "" : AndroidUtilities.formatFileSize(size);
+        return size == 0 ? "" : PlumaMusicRules.size(size);
     }
 
     @Override
@@ -57,11 +57,13 @@ public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements Plu
 
     @Override
     public View createView(Context context) {
+        moreButton = simpleActionBar.createMenu().addItem(HEADER_MORE, R.drawable.ic_ab_other);
+        moreButton.setContentDescription(string(R.string.AccDescrMoreOptions));
         super.createView(context);
+        head = new PlumaMusicCells.PageHead(context, resourceProvider, shuffle ->
+                PlumaMusicPlayer.getInstance().playAll(currentAccount, tracks(done), shuffle, string(R.string.PlumaMusicDownloaded), null));
         setHeaderTitle(string(R.string.PlumaMusicDownloaded));
         state = new PlumaMusicCells.StateView(context, resourceProvider);
-        buttons = new PlumaMusicCells.PlayButtons(context, resourceProvider, shuffle ->
-                PlumaMusicPlayer.getInstance().playAll(currentAccount, tracks(done), shuffle, string(R.string.PlumaMusicDownloaded), null));
         listView.adapter.update(false);
         return fragmentView;
     }
@@ -81,13 +83,11 @@ public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements Plu
         }
         done = downloads().list(true);
         coming = downloads().list(false);
+        head.set(playlist, null, null, done.isEmpty() ? null : PlumaMusicUi.join(PlumaMusicUi.tracks(done.size()), size(currentAccount)), !done.isEmpty());
+        items.add(UItem.asCustom(head));
         if (done.isEmpty() && coming.isEmpty()) {
             items.add(UItem.asCustom(state.empty(R.drawable.msg_download, string(R.string.PlumaMusicEmpty), string(R.string.PlumaMusicDownloadsEmptyText))));
-            items.add(UItem.asButton(LIMIT, string(R.string.PlumaMusicDownloadsLimit), limitText(downloads().limit())));
             return;
-        }
-        if (!done.isEmpty()) {
-            items.add(UItem.asCustom(buttons));
         }
         if (!coming.isEmpty()) {
             items.add(PlumaMusicCells.HeaderCell.Factory.of(string(R.string.PlumaMusicDownloading), null));
@@ -105,29 +105,47 @@ public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements Plu
             }
         }
         if (!done.isEmpty()) {
-            items.add(PlumaMusicCells.HeaderCell.Factory.of(string(R.string.PlumaMusicTracks), null, size(currentAccount), null));
+            items.add(PlumaMusicCells.HeaderCell.Factory.of(string(R.string.PlumaMusicTracks), null));
             for (int i = 0; i < done.size(); i++) {
                 final PlumaMusicDownloads.Entry entry = done.get(i);
                 items.add(PlumaMusicTrackCell.Factory.of(entry.track, PlumaMusicTrackCell.Look.COVER, i + 1,
-                        PlumaMusicUi.join(entry.track.performer, AndroidUtilities.formatFileSize(entry.size)), i == done.size() - 1,
+                        PlumaMusicUi.join(entry.track.performer, PlumaMusicRules.size(entry.size)), i == done.size() - 1,
                         anchor -> actions.trackMenu(entry.track, anchor, null)));
             }
         }
-        items.add(UItem.asButton(LIMIT, string(R.string.PlumaMusicDownloadsLimit), limitText(downloads().limit())));
-        items.add(PlumaMusicCells.LineCell.Factory.of(REMOVE_ALL, R.drawable.msg_delete, string(R.string.PlumaMusicRemoveAllDownloads), false, false, true).red());
-        items.add(UItem.asShadow(string(R.string.PlumaMusicDownloadedMusicText)));
+    }
+
+    // How much of the device the music may take, and freeing it, are in the menu of the page.
+    @Override
+    protected void onHeaderItem(int id) {
+        PlumaMusicUi.tick();
+        final ItemOptions options = ItemOptions.makeOptions(this, moreButton);
+        options.add(R.drawable.files_storage, string(R.string.PlumaMusicDownloadsLimit) + " · " + limitText(downloads().limit()), this::chooseLimit);
+        options.addIf(!done.isEmpty() || !coming.isEmpty(), R.drawable.msg_delete, string(R.string.PlumaMusicRemoveAllDownloads), true, this::removeAll);
+        options.show();
     }
 
     private static String limitText(long limit) {
-        return limit == 0 ? string(R.string.PlumaMusicNoLimit) : AndroidUtilities.formatFileSize(limit, true, false);
+        return limit == 0 ? string(R.string.PlumaMusicNoLimit) : PlumaMusicRules.size(limit * 1024 / 1000);
     }
 
-    private void chooseLimit(View row) {
-        final ItemOptions options = ItemOptions.makeOptions(this, row);
+    private void chooseLimit() {
+        final ItemOptions options = ItemOptions.makeOptions(this, moreButton);
         for (long limit : LIMITS) {
             options.addChecked(limit == downloads().limit(), limitText(limit), () -> downloads().setLimit(limit));
         }
         options.show();
+    }
+
+    private void removeAll() {
+        final AlertDialog dialog = new AlertDialog.Builder(getContext(), resourceProvider)
+                .setTitle(string(R.string.PlumaMusicRemoveAllDownloads))
+                .setMessage(string(R.string.PlumaMusicRemoveAllDownloadsText))
+                .setNegativeButton(string(R.string.Cancel), null)
+                .setPositiveButton(string(R.string.Delete), (d, which) -> downloads().removeAll())
+                .create();
+        showDialog(dialog);
+        dialog.redPositive();
     }
 
     private String status(PlumaMusicDownloads.Entry entry) {
@@ -137,7 +155,7 @@ public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements Plu
             case FAILED:
                 return string(R.string.PlumaMusicDownloadFailed);
             default:
-                return entry.progress == 0 ? string(R.string.PlumaMusicPreparing)
+                return entry.progress == 0 ? string(R.string.PlumaMusicDownloading)
                         : string(R.string.PlumaMusicDownloading) + " · " + Math.round(entry.progress * 100) + " %";
         }
     }
@@ -157,17 +175,6 @@ public class PlumaMusicDownloadsActivity extends PlumaMusicScreen implements Plu
             }
         } else if (row.object instanceof PlumaMusicItem) {
             actions.onItemClick((PlumaMusicItem) row.object);
-        } else if (row.id == LIMIT) {
-            chooseLimit(view);
-        } else if (row.id == REMOVE_ALL) {
-            final AlertDialog dialog = new AlertDialog.Builder(getContext(), resourceProvider)
-                    .setTitle(string(R.string.PlumaMusicRemoveAllDownloads))
-                    .setMessage(string(R.string.PlumaMusicRemoveAllDownloadsText))
-                    .setNegativeButton(string(R.string.Cancel), null)
-                    .setPositiveButton(string(R.string.Delete), (d, which) -> downloads().removeAll())
-                    .create();
-            showDialog(dialog);
-            dialog.redPositive();
         }
     }
 }

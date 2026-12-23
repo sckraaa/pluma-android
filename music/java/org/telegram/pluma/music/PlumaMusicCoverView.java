@@ -22,14 +22,20 @@ import android.text.TextUtils;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLoader;
+import org.telegram.messenger.ImageLoader;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.audioinfo.AudioInfo;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BackupImageView;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 // The picture of an album, an artist, a playlist or a track: the photo the server gives, with a thin
 // line around it, so that a light one does not melt into the screen; or a drawn one, in the
@@ -51,16 +57,55 @@ class PlumaMusicCoverView extends BackupImageView {
     // side is the size of the view, and radius of its corners, in dp; the title is drawn on a large
     // picture that has no photo, an icon on a small one.
     void set(PlumaMusicItem item, int side, float radius) {
+        if (item.kind == PlumaMusicItem.Kind.TRACK) {
+            set((TL_plumaMusic.TL_plumaMusicTrack) item.source, side, radius);
+            return;
+        }
+        want(null, 0, 0);
         final boolean large = side >= 90 && (item.kind == PlumaMusicItem.Kind.MIX || item.kind == PlumaMusicItem.Kind.PLAYLIST || item.kind == PlumaMusicItem.Kind.CHART);
         set(item.cover, item, side, radius, item.round(), new Drawn(item.colors, large ? item.title : null, icon(item.kind)));
     }
 
     void set(TL_plumaMusic.TL_plumaMusicTrack track, int side, float radius) {
+        want(track, side, radius);
         set(track.cover, track, side, radius, false, new Drawn(null, null, R.drawable.files_music));
+    }
+
+    // --- A cover that is found later ---
+
+    private TL_plumaMusic.TL_plumaMusicTrack bare;
+    private int bareSide;
+    private float bareRadius;
+    private final PlumaMusicCovers.Waiter waiter = () -> {
+        final TL_plumaMusic.TL_plumaMusicTrack track = bare;
+        if (track != null) {
+            getImageReceiver().setCrossfadeWithOldImage(true);
+            set(track, bareSide, bareRadius);
+        }
+    };
+
+    private void want(TL_plumaMusic.TL_plumaMusicTrack track, int side, float radius) {
+        if (bare != null && bare != track) {
+            covers().forget(bare, waiter);
+        }
+        bare = null;
+        if (track != null && track.cover == null) {
+            covers().want(track, waiter);
+            if (track.cover == null) {
+                bare = track;
+                bareSide = side;
+                bareRadius = radius;
+            }
+        }
+    }
+
+    private static PlumaMusicCovers covers() {
+        return PlumaMusicCovers.getInstance(UserConfig.selectedAccount);
     }
 
     // The picture of any music the app plays: the one inside of the file, or the file's thumb.
     void set(MessageObject message, int side, float radius) {
+        want(null, 0, 0);
         final Drawn drawn = new Drawn(null, null, R.drawable.files_music);
         getImageReceiver().setCurrentAccount(message.currentAccount);
         set(null, message, side, radius, false, drawn);
@@ -84,14 +129,117 @@ class PlumaMusicCoverView extends BackupImageView {
         }
         final TLRPC.PhotoSize size = photo == null ? null : FileLoader.getClosestPhotoSizeWithSize(photo.sizes, dp(side));
         if (size == null) {
+            load = null;
             setImage(null, null, null, null, drawn, null);
         } else {
-            final TLRPC.PhotoSize stripped = strippedSize(photo);
             final String filter = side + "_" + side;
-            setImage(ImageLocation.getForPhoto(size, photo), filter,
-                    stripped == null ? null : ImageLocation.getForPhoto(stripped, photo), stripped == null ? null : filter + "_b", drawn, photo);
+            final Seen ready = ready(photo.id, side);
+            final TLRPC.PhotoSize stripped = ready == null ? strippedSize(photo) : null;
+            final ImageLocation thumb = ready != null ? ready.location : stripped == null ? null : ImageLocation.getForPhoto(stripped, photo);
+            load = () -> setImage(ImageLocation.getForPhoto(size, photo), filter, thumb, ready != null ? ready.filter : thumb == null ? null : filter + "_b", drawn, photo);
+            load.run();
+            remember(photo.id, new Seen(ImageLocation.getForPhoto(size, photo), filter, side));
+        }
+        again = 0;
+        removeCallbacks(check);
+        if (size != null) {
+            postDelayed(check, CHECK_MS);
         }
         invalidate();
+    }
+
+    // --- A picture that has been shown stays sharp ---
+
+    // The sizes of a photo the section has shown: while one of them is in the memory, the same photo
+    // of another size starts from it and not from a blur.
+    private static final class Seen {
+        final ImageLocation location;
+        final String filter;
+        final int side;
+
+        Seen(ImageLocation location, String filter, int side) {
+            this.location = location;
+            this.filter = filter;
+            this.side = side;
+        }
+    }
+
+    private static final int MOST_SEEN = 400;
+    private static final LinkedHashMap<Long, ArrayList<Seen>> seen = new LinkedHashMap<Long, ArrayList<Seen>>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Long, ArrayList<Seen>> eldest) {
+            return size() > MOST_SEEN;
+        }
+    };
+
+    private static void remember(long photo, Seen shown) {
+        ArrayList<Seen> sizes = seen.get(photo);
+        if (sizes == null) {
+            seen.put(photo, sizes = new ArrayList<>(2));
+        }
+        for (Seen size : sizes) {
+            if (size.side == shown.side) {
+                return;
+            }
+        }
+        sizes.add(shown);
+    }
+
+    // The largest one in the memory that is not the asked one itself.
+    private static Seen ready(long photo, int side) {
+        final ArrayList<Seen> sizes = seen.get(photo);
+        Seen best = null;
+        if (sizes != null) {
+            for (Seen size : sizes) {
+                if (size.side != side && (best == null || size.side > best.side) && size.location.location != null
+                        && ImageLoader.getInstance().isInMemCache(size.location.getKey(null, null, false) + "@" + size.filter, false)) {
+                    best = size;
+                }
+            }
+        }
+        return best;
+    }
+
+    // A picture whose loading was cut off is asked for again: nothing else would ever ask, and it
+    // would stay blurred until its page is opened.
+    private static final long CHECK_MS = 5000;
+    private static final int MOST_AGAIN = 4;
+    private Runnable load;
+    private int again;
+    private final Runnable check = this::check;
+
+    private void check() {
+        if (load == null || getImageReceiver().hasImageLoaded() || !isAttachedToWindow() || again >= MOST_AGAIN) {
+            return;
+        }
+        again++;
+        getImageReceiver().cancelLoadImage();
+        load.run();
+        postDelayed(check, CHECK_MS * (again + 1));
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        removeCallbacks(check);
+        if (load != null) {
+            postDelayed(check, CHECK_MS);
+        }
+        if (bare != null) {
+            covers().want(bare, waiter);
+            if (bare.cover != null) {
+                waiter.onCover();
+            }
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        removeCallbacks(check);
+        if (bare != null) {
+            covers().forget(bare, waiter);
+        }
     }
 
     private static TLRPC.PhotoSize strippedSize(TLRPC.Photo photo) {
@@ -110,6 +258,12 @@ class PlumaMusicCoverView extends BackupImageView {
                 return R.drawable.msg_openprofile;
             case CHART:
                 return R.drawable.msg_stats;
+            case LIKED:
+                return R.drawable.media_like_active;
+            case RECENT:
+                return R.drawable.msg_recent;
+            case DOWNLOADS:
+                return R.drawable.msg_download;
             default:
                 return R.drawable.files_music;
         }

@@ -5022,8 +5022,8 @@ def own_schema():
         head = re.fullmatch(r"// capability: (\w+ \d+)", line)
         if head:
             capability = head.group(1)
-        elif line == "---functions---":
-            kind = "method"
+        elif line in ("---functions---", "---types---"):
+            kind = "method" if line == "---functions---" else "constructor"
         elif line and not line.startswith("//"):
             m = re.fullmatch(r"([\w.]+)#([0-9a-f]{8}) (?:(.*) )?= ([\w.<>]+);", line)
             if not m:
@@ -5098,7 +5098,7 @@ class MusicAppTest(unittest.TestCase):
         self.assertIn("return PlumaMusicSchema.CAPABILITY > 0 && MessagesController.getInstance(account).config.plumaMusic.get();",
                       sources["PlumaMusic.java"])
         used = {m for _, _, new in patch.MUSIC_EDITS for m in re.findall(r"(?<!new )org\.telegram\.pluma\.music\.(PlumaMusic\w+)\.(\w+)\(", new)}
-        self.assertLessEqual({"prepare", "prefetch", "isTrack", "requestReference", "coverName", "coverFile", "cover", "line", "isWaiting",
+        self.assertLessEqual({"prepare", "prefetch", "isTrack", "requestReference", "coverName", "coverFile", "cover",
                               "localFile", "startFromTimecode"}, {m for c, m in used if c == "PlumaMusicPlayer"})
         for name, method in sorted(used):
             with self.subTest(f"{name}.{method}"):
@@ -5163,7 +5163,8 @@ class MusicSchemaTest(unittest.TestCase):
     HOOKS = {"MessageMedia": "messageMedia", "InputMedia": "inputMedia", "PrivacyKey": "privacyKey",
              "InputPrivacyKey": "inputPrivacyKey", "Update": "update"}
     # Telegram's types the schema's fields and answers have, one constructor of each, with a long.
-    TELEGRAM = {"Photo": 0x50110001, "Document": 0x50110002, "User": 0x50110003, "InputUser": 0x50110004}
+    TELEGRAM = {"Photo": 0x50110001, "Document": 0x50110002, "User": 0x50110003, "InputUser": 0x50110004,
+                "InputFile": 0x50110005}
     BOOL_TRUE = 0x997275B5
     FILES = (patch.TLRPC_JAVA, patch.MESSAGES_STORAGE, patch.MESSAGES_CONTROLLER, patch.MESSAGE_OBJECT,
              patch.CONNECTIONS_JAVA, patch.CONNECTIONS_CPP, f"{patch.TGNET}/ConnectionsManagerEngine.cpp")
@@ -5225,12 +5226,12 @@ class MusicSchemaTest(unittest.TestCase):
 
     def test_ids(self):
         # The kept copy is the server's: each id is the CRC32 of its line, all under the capability.
-        self.assertEqual(len([x for x in self.schema if x[0] == "constructor"]), 49)
-        self.assertEqual(len([x for x in self.schema if x[0] == "method"]), 22)
+        self.assertEqual(len([x for x in self.schema if x[0] == "constructor"]), 50)
+        self.assertEqual(len([x for x in self.schema if x[0] == "method"]), 26)
         for _, name, number, fields, result, capability in self.schema:
             with self.subTest(name=name):
                 self.assertEqual(f"{number:08x}", f"{tl_id(name, fields, result):08x}")
-                self.assertEqual(capability, "music 1")
+                self.assertIn(capability, ("music 1", "music 2"))
         # The catalog has a class with the id of every line, and no other id.
         classes = re.findall(r"    public static class TL_(\w+) extends [\w.<>]+(?: implements MessageMediaPlumaMusic)? \{\n"
                              r"        public static final int constructor = 0x([0-9a-f]{8});\n", self.java)
@@ -5475,22 +5476,22 @@ public class Vector<T extends TLObject> extends TLObject {
     def test_capability_is_gated(self):
         # The build declares the section; 0 is a build that declares nothing.
         source = patch.music_sources()[patch.MUSIC_SCHEMA_JAVA]
-        self.assertEqual(patch.music_capability(source), 1)
-        for version in (0, 1):
+        self.assertEqual(patch.music_capability(source), 2)
+        for version in (0, 2):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as d:
                 tree = self.upstream(pathlib.Path(d))
-                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 1;", f"CAPABILITY = {version};"))
+                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 2;", f"CAPABILITY = {version};"))
                 patch.music_schema(tree)
                 patch.verify_music_schema(tree)
                 cpp = tree.read(patch.CONNECTIONS_CPP)
                 self.assertIn(f"    constexpr int32_t plumaMusicCapability = {version};\n    if (plumaMusicCapability > 0) {{\n", cpp)
                 self.assertEqual(cpp.count('objectValue->key = "pluma_music";'), 1)
                 # tgnet and the catalog say the same version.
-                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 1;", f"CAPABILITY = {1 - version};"))
+                tree.write(patch.MUSIC_SCHEMA_JAVA, source.replace("CAPABILITY = 2;", f"CAPABILITY = {2 - version};"))
                 with self.assertRaisesRegex(patch.PatchError, "does not say pluma_music once"):
                     patch.verify_music_schema(tree)
-        with self.assertRaisesRegex(patch.PatchError, "CAPABILITY 2, music/pluma_own.tl has"):
-            patch.music_capability(source.replace("CAPABILITY = 1;", "CAPABILITY = 2;"))
+        with self.assertRaisesRegex(patch.PatchError, "CAPABILITY 3, music/pluma_own.tl has"):
+            patch.music_capability(source.replace("CAPABILITY = 2;", "CAPABILITY = 3;"))
         with self.assertRaisesRegex(patch.PatchError, "0 definitions"):
             patch.music_capability("")
 

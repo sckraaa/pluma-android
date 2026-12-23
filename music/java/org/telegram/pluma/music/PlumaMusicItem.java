@@ -11,7 +11,7 @@ import java.util.Objects;
 // What a card, a row or a page of the section stands for: an album, an artist, a playlist, or a
 // list of tracks that is none of them, a mix or a chart. One view shows them all by this.
 final class PlumaMusicItem {
-    enum Kind { ALBUM, ARTIST, PLAYLIST, MIX, CHART, STATION, TRACK }
+    enum Kind { ALBUM, ARTIST, PLAYLIST, MIX, CHART, STATION, TRACK, LIKED, RECENT, DOWNLOADS }
 
     final Kind kind;
     final long id;
@@ -52,6 +52,14 @@ final class PlumaMusicItem {
 
     static PlumaMusicItem of(TL_plumaMusic.TL_plumaMusicTrack track) {
         return new PlumaMusicItem(Kind.TRACK, track.id, track.title, track.performer, track.cover, track, null);
+    }
+
+    // The three playlists the section keeps itself: what the user likes, has listened to, and has on
+    // the device.
+    static PlumaMusicItem own(Kind kind) {
+        final int title = kind == Kind.LIKED ? R.string.PlumaMusicLiked : kind == Kind.RECENT ? R.string.PlumaMusicHomeRecent : R.string.PlumaMusicDownloaded;
+        final PlumaMusicItem item = new PlumaMusicItem(kind, kind.ordinal(), LocaleController.getString(title), null, null, null, null);
+        return item.in(kind == Kind.LIKED ? 5 : kind == Kind.RECENT ? 2 : 4, 0);
     }
 
     // An artist played as a radio.

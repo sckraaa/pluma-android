@@ -196,6 +196,7 @@ public final class TL_plumaMusic {
 
         public int flags;
         public boolean creator;
+        public boolean own_cover;
         public long id;
         public long access_hash;
         public long owner_id;
@@ -215,6 +216,7 @@ public final class TL_plumaMusic {
         public void readParams(InputSerializedData stream, boolean exception) {
             flags = stream.readInt32(exception);
             creator = hasFlag(flags, FLAG_0);
+            own_cover = hasFlag(flags, FLAG_3);
             id = stream.readInt64(exception);
             access_hash = stream.readInt64(exception);
             owner_id = stream.readInt64(exception);
@@ -234,6 +236,7 @@ public final class TL_plumaMusic {
         public void serializeToStream(OutputSerializedData stream) {
             stream.writeInt32(constructor);
             flags = setFlag(flags, FLAG_0, creator);
+            flags = setFlag(flags, FLAG_3, own_cover);
             flags = setFlag(flags, FLAG_1, about != null);
             flags = setFlag(flags, FLAG_2, cover != null);
             stream.writeInt32(flags);
@@ -1761,6 +1764,118 @@ public final class TL_plumaMusic {
         public void serializeToStream(OutputSerializedData stream) {
             stream.writeInt32(constructor);
             Vector.serialize(stream, id);
+        }
+    }
+
+    // capability: music 2
+
+    public static class TL_player extends TLObject {
+        public static final int constructor = 0x6c209120;
+
+        public int flags;
+        public int index;
+        public int position;
+        public int date;
+        public ArrayList<TL_plumaMusicTrack> queue = new ArrayList<>();
+
+        public static TL_player TLdeserialize(InputSerializedData stream, int constructor, boolean exception) {
+            final TL_player result = constructor != TL_player.constructor ? null : new TL_player();
+            return TLdeserialize(TL_player.class, result, stream, constructor, exception);
+        }
+
+        @Override
+        public void readParams(InputSerializedData stream, boolean exception) {
+            flags = stream.readInt32(exception);
+            index = stream.readInt32(exception);
+            position = stream.readInt32(exception);
+            date = stream.readInt32(exception);
+            queue = Vector.deserialize(stream, TL_plumaMusicTrack::TLdeserialize, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            stream.writeInt32(flags);
+            stream.writeInt32(index);
+            stream.writeInt32(position);
+            stream.writeInt32(date);
+            Vector.serialize(stream, queue);
+        }
+    }
+
+    public static class TL_getHints extends TLMethod<Items> {
+        public static final int constructor = 0xc9bd6ff3;
+
+        public String q;
+
+        @Override
+        public Items deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return Items.TLdeserialize(stream, constructor, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            stream.writeString(q);
+        }
+    }
+
+    public static class TL_getPlayer extends TLMethod<TL_player> {
+        public static final int constructor = 0xbef151a8;
+
+        @Override
+        public TL_player deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return TL_player.TLdeserialize(stream, constructor, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+        }
+    }
+
+    public static class TL_savePlayer extends TLMethod<TLRPC.Bool> {
+        public static final int constructor = 0x9df3f002;
+
+        public ArrayList<Long> queue = new ArrayList<>();
+        public int index;
+        public int position;
+
+        @Override
+        public TLRPC.Bool deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return TLRPC.Bool.TLdeserialize(stream, constructor, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            Vector.serializeLong(stream, queue);
+            stream.writeInt32(index);
+            stream.writeInt32(position);
+        }
+    }
+
+    public static class TL_setPlaylistCover extends TLMethod<TL_plumaMusicPlaylist> {
+        public static final int constructor = 0xcb0ae2fc;
+
+        public int flags;
+        public TL_inputPlumaMusicPlaylist playlist;
+        public TLRPC.InputFile file;
+
+        @Override
+        public TL_plumaMusicPlaylist deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return TL_plumaMusicPlaylist.TLdeserialize(stream, constructor, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            flags = setFlag(flags, FLAG_0, file != null);
+            stream.writeInt32(flags);
+            playlist.serializeToStream(stream);
+            if (hasFlag(flags, FLAG_0)) {
+                file.serializeToStream(stream);
+            }
         }
     }
 }

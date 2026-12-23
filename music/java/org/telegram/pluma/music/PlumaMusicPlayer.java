@@ -118,6 +118,21 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
         play(account, tracks, playable.get(shuffle ? Utilities.random.nextInt(playable.size()) : 0), from, more, 0);
     }
 
+    // Goes some seconds on, or back, in the current track. False: there is nothing to move in.
+    static boolean skip(int seconds) {
+        final PlumaMusicFile playing = current();
+        if (playing == null || isWaiting()) {
+            return false;
+        }
+        final MediaController controller = MediaController.getInstance();
+        final long to = PlumaMusicRules.jump(Math.max(0, controller.getProgressMs(playing.message)), seconds, (long) (playing.message.getDuration() * 1000));
+        if (!controller.seekToProgressMs(playing.message, to)) {
+            return false;
+        }
+        NotificationCenter.getInstance(playing.message.currentAccount).postNotificationName(NotificationCenter.messagePlayingDidSeek, playing.message.getId(), playing.message.audioProgress);
+        return true;
+    }
+
     // The play button of the current track.
     void toggle() {
         final PlumaMusicFile playing = current();
@@ -193,13 +208,8 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
     }
 
     // The track of message is current and waits for its file.
-    public static boolean isWaiting(MessageObject message) {
+    static boolean isWaiting(MessageObject message) {
         return isTrack(message) && message == MediaController.getInstance().getPlayingMessageObject() && isWaiting();
-    }
-
-    // A line of the player's screens about message: shown, or that the track is being prepared.
-    public static String line(MessageObject message, String shown) {
-        return isWaiting(message) ? LocaleController.getString(R.string.PlumaMusicPreparing) : shown;
     }
 
     // The player is about to play message. True: the track has no file yet; the player shows that it
@@ -210,7 +220,7 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
             return false;
         }
         final PlumaMusicPlayer player = getInstance();
-        if (track.ready || localFile(message) != null) {
+        if (track.watched || track.ready || localFile(message) != null) {
             if (track.startAt > 0) {
                 message.forceSeekTo = PlumaMusicRules.startFraction(track.startAt, message.getDuration());
                 track.startAt = 0;
@@ -242,7 +252,7 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
     // the cache of the app.
     public static File localFile(MessageObject message) {
         final PlumaMusicFile track = PlumaMusicFile.of(message);
-        return track == null ? null : PlumaMusicDownloads.getInstance(message.currentAccount).fileOf(track.track.id);
+        return track == null || track.watched ? null : PlumaMusicDownloads.getInstance(message.currentAccount).fileOf(track.track.id);
     }
 
     // The button of a message in a chat: a track that was sent with a timecode starts from it.
@@ -289,12 +299,13 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
     // file of the track, which the download under way cannot use: the player starts it anew from
     // where it is.
     public static boolean requestReference(Object message, Utilities.Callback2<TLObject, TLRPC.TL_error> done) {
-        if (PlumaMusicClip.requestReference(message, done)) {
-            return true;
-        }
         final PlumaMusicFile track = message instanceof MessageObject ? PlumaMusicFile.of((MessageObject) message) : null;
         if (track == null) {
             return false;
+        }
+        if (track.watched) {
+            AndroidUtilities.runOnUIThread(() -> PlumaMusicClip.renew(track, done));
+            return true;
         }
         AndroidUtilities.runOnUIThread(() -> {
             final long old = track.getDocument().id;
@@ -438,6 +449,9 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
 
     // --- What the server is told ---
 
+    // The track whose clip played: it is a song again the next time.
+    private PlumaMusicFile watched;
+
     // The track the server was told of, where it was last and whether it was playing.
     private PlumaMusicFile reported;
     private int position;
@@ -452,8 +466,13 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
         if (id == NotificationCenter.messagePlayingProgressDidChanged) {
             if (reported != null && now == reported && now.message.audioProgressSec > 0) {
                 position = now.message.audioProgressSec;
+                PlumaMusicPlace.getInstance(now.message.currentAccount).keep(now, position, false);
             }
         } else if (id == NotificationCenter.messagePlayingDidStart) {
+            if (watched != null && watched != now) {
+                PlumaMusicClip.take(watched, null);
+            }
+            watched = now != null && now.watched ? now : null;
             if (now == null) {
                 stopped();
                 return;
@@ -505,6 +524,7 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
             AndroidUtilities.runOnUIThread(tick, PlumaMusicRules.REPORT_EVERY_MS);
         }
         send(playing ? new TL_plumaMusic.TL_plumaMusicPlaybackPlaying() : new TL_plumaMusic.TL_plumaMusicPlaybackPaused());
+        PlumaMusicPlace.getInstance(reported.message.currentAccount).keep(reported, position, true);
     }
 
     private void stopped() {
@@ -513,6 +533,10 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
         }
         AndroidUtilities.cancelRunOnUIThread(tick);
         send(new TL_plumaMusic.TL_plumaMusicPlaybackStopped());
+        if (watched != null) {
+            PlumaMusicClip.take(watched, null);
+            watched = null;
+        }
         reported = null;
         reportedPlaying = false;
     }

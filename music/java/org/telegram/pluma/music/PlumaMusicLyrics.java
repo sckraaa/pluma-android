@@ -54,6 +54,8 @@ final class PlumaMusicLyrics extends FrameLayout {
     private boolean synced;
     private int line = -1;
     private long touchedAt;
+    // A clip is another recording: the times of the song are not its own.
+    private boolean follows = true;
 
     PlumaMusicLyrics(Context context, int ink) {
         super(context);
@@ -73,14 +75,16 @@ final class PlumaMusicLyrics extends FrameLayout {
         list.setSelectorDrawableColor(0);
         list.setItemAnimator(null);
         list.setOnItemClickListener((view, position) -> {
-            if (synced && position < times.length && times[position] >= 0) {
+            if (synced && follows && position < times.length && times[position] >= 0) {
                 final MessageObject playing = MediaController.getInstance().getPlayingMessageObject();
                 if (playing != null && MediaController.getInstance().seekToProgressMs(playing, times[position])) {
                     touchedAt = 0;
+                    PlumaMusicUi.tick();
                     if (MediaController.getInstance().isMessagePaused()) {
                         MediaController.getInstance().playMessage(playing);
                     }
                     follow(times[position], true);
+                    scroll(position, true); // at once, and not with the next line
                 }
             }
         });
@@ -130,13 +134,21 @@ final class PlumaMusicLyrics extends FrameLayout {
         list.setPadding(0, dp(24), 0, Math.max(dp(60), h * 6 / 10));
     }
 
-    void set(int account, long track) {
-        if (this.track == track && this.account == account) {
+    void set(int account, TL_plumaMusic.TL_plumaMusicTrack track) {
+        if (this.track == track.id && this.account == account) {
             return;
         }
         this.account = account;
-        this.track = track;
+        this.track = track.id;
         load();
+    }
+
+    void setFollows(boolean follows) {
+        if (this.follows != follows) {
+            this.follows = follows;
+            line = -1;
+            repaint(true);
+        }
     }
 
     private void state(boolean loading, CharSequence text, boolean again) {
@@ -156,8 +168,15 @@ final class PlumaMusicLyrics extends FrameLayout {
             show(ready);
             return;
         }
-        state(true, null, false);
+        // The words of a downloaded track are on the device with it. The server may have better ones
+        // since; they take the place of these when it answers.
         final long asked = track;
+        final TL_plumaMusic.TL_lyrics kept = PlumaMusicDownloads.getInstance(account).lyricsOf(asked);
+        if (kept != null) {
+            show(kept);
+        } else {
+            state(true, null, false);
+        }
         final TL_plumaMusic.TL_getLyrics method = new TL_plumaMusic.TL_getLyrics();
         method.track_id = asked;
         request = PlumaMusicApi.send(account, method, (lyrics, error) -> {
@@ -165,6 +184,9 @@ final class PlumaMusicLyrics extends FrameLayout {
                 return;
             }
             request = 0;
+            if (lyrics == null && kept != null) {
+                return;
+            }
             if (lyrics == null) {
                 state(false, PlumaMusicApi.message(error, R.string.PlumaMusicLoadFailed), true);
                 return;
@@ -173,11 +195,27 @@ final class PlumaMusicLyrics extends FrameLayout {
                 known[account] = new HashMap<>();
             }
             known[account].put(asked, lyrics);
-            show(lyrics);
+            PlumaMusicDownloads.getInstance(account).keepLyrics(asked, lyrics);
+            if (kept == null || !same(kept, lyrics)) {
+                show(lyrics);
+            }
         });
     }
 
+    private static boolean same(TL_plumaMusic.TL_lyrics one, TL_plumaMusic.TL_lyrics other) {
+        if (one.synced != other.synced || one.lines.size() != other.lines.size()) {
+            return false;
+        }
+        for (int i = 0; i < one.lines.size(); i++) {
+            if (one.lines.get(i).time_ms != other.lines.get(i).time_ms || !one.lines.get(i).text.equals(other.lines.get(i).text)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void show(TL_plumaMusic.TL_lyrics lyrics) {
+        line = -1;
         lines = lyrics.lines;
         synced = lyrics.synced;
         times = new int[lines.size()];
@@ -195,7 +233,7 @@ final class PlumaMusicLyrics extends FrameLayout {
 
     // The music is at this moment.
     void follow(long now, boolean animated) {
-        if (!synced || lines.isEmpty()) {
+        if (!synced || !follows || lines.isEmpty()) {
             return;
         }
         final int at = PlumaMusicRules.lineAt(times, now);
@@ -203,14 +241,21 @@ final class PlumaMusicLyrics extends FrameLayout {
             return;
         }
         line = at;
+        repaint(animated);
+        if (SystemClock.elapsedRealtime() - touchedAt >= BACK_MS) {
+            scroll(Math.max(0, at), animated);
+        }
+    }
+
+    private void repaint(boolean animated) {
         for (int i = 0; i < list.getChildCount(); i++) {
             final View child = list.getChildAt(i);
             paint((TextView) child, list.getChildAdapterPosition(child), animated);
         }
-        if (SystemClock.elapsedRealtime() - touchedAt < BACK_MS) {
-            return;
-        }
-        final int target = Math.max(0, at), offset = getHeight() / 4;
+    }
+
+    private void scroll(int target, boolean animated) {
+        final int offset = getHeight() / 4;
         if (animated && getHeight() > 0) {
             final LinearSmoothScroller scroller = new LinearSmoothScroller(getContext()) {
                 @Override
@@ -236,12 +281,13 @@ final class PlumaMusicLyrics extends FrameLayout {
     }
 
     private void paint(TextView view, int position, boolean animated) {
-        final float alpha = !synced ? 0.9f : position == line ? 1 : 0.32f;
+        final boolean plain = !synced || !follows;
+        final float alpha = plain ? 0.9f : position == line ? 1 : 0.32f;
         view.setTextColor(ink);
         view.animate().cancel();
         view.setPivotX(LocaleController.isRTL ? view.getWidth() : 0);
         view.setPivotY(view.getHeight() / 2f);
-        final float scale = !synced || position == line ? 1 : 0.96f;
+        final float scale = plain || position == line ? 1 : 0.96f;
         if (animated) {
             view.animate().alpha(alpha).scaleX(scale).scaleY(scale).setDuration(320).start();
         } else {

@@ -34,6 +34,10 @@ import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundPro
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 
 import java.util.ArrayList;
+import android.annotation.SuppressLint;
+import android.view.MotionEvent;
+import java.util.Collections;
+import java.util.List;
 
 // A screen of the section: a list on the theme's plain background under a glass header, with the
 // bar of the player at the bottom (PlumaMusicMiniPlayer), over the tabs where there are any. The
@@ -43,6 +47,7 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
     protected SizeNotifierFrameLayout contentView;
     protected UniversalRecyclerView listView;
     protected PlumaMusicActions actions;
+    protected PlumaMusicSkeleton skeleton;
     private View headerFade;
     private DialogsActivityTopPanelLayout topPanel;
     private PlumaMusicMiniPlayer miniPlayer;
@@ -98,10 +103,28 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
         update(true);
     }
 
-    protected final void update(boolean animated) {
+    protected void update(boolean animated) {
         if (listView != null) {
             listView.adapter.update(animated);
         }
+    }
+
+    // The list has got what it waited for: its rows come up in the place of the skeleton.
+    protected final void arrive() {
+        if (listView != null) {
+            listView.adapter.update(false);
+            PlumaMusicUi.rise(listView, hasHead() ? head : null);
+        }
+    }
+
+    // The lists of the screen, one but for the first screen of the section.
+    protected List<UniversalRecyclerView> lists() {
+        return Collections.singletonList(listView);
+    }
+
+    // What the screen does with a finger that moves over it, before its list; true takes the finger.
+    protected boolean onSwipe(MotionEvent event) {
+        return false;
     }
 
     @Override
@@ -143,12 +166,24 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
             }
 
             @Override
+            public boolean onInterceptTouchEvent(MotionEvent event) {
+                return onSwipe(event) || super.onInterceptTouchEvent(event);
+            }
+
+            @SuppressLint("ClickableViewAccessibility")
+            @Override
+            public boolean onTouchEvent(MotionEvent event) {
+                return onSwipe(event) || super.onTouchEvent(event);
+            }
+
+            @Override
             protected void dispatchDraw(@NonNull Canvas canvas) {
                 canvas.drawColor(getThemedColor(Theme.key_windowBackgroundWhite));
                 super.dispatchDraw(canvas);
             }
         };
         fragmentView = contentView;
+        skeleton = new PlumaMusicSkeleton(context, resourceProvider);
 
         listView = new UniversalRecyclerView(this, this::fillItems, (item, view, position, x, y) -> onItemClick(item, view),
                 (item, view, position, x, y) -> onItemLongClick(item, view));
@@ -161,6 +196,7 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
                 if (state == RecyclerView.SCROLL_STATE_DRAGGING) {
                     onListDragged();
                 }
+                onListMoves(state != RecyclerView.SCROLL_STATE_IDLE);
             }
 
             @Override
@@ -269,6 +305,9 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
     protected void onHeaderItem(int id) {
     }
 
+    protected void onListMoves(boolean moves) {
+    }
+
     // The user's finger moves the list.
     protected void onListDragged() {
     }
@@ -287,7 +326,9 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
         // The strip of the player pushes the list down: one that stands at its beginning stays there.
         final int before = listView.getPaddingTop();
         final boolean atStart = !listView.canScrollVertically(-1);
-        BaseFragmentSimpleGlass.setListViewParams(listView, mSystemInsets.top, mSystemInsets.bottom, header, tabsHeight() + miniPlayer.takenHeight() + dp(8));
+        for (UniversalRecyclerView list : lists()) {
+            BaseFragmentSimpleGlass.setListViewParams(list, mSystemInsets.top, mSystemInsets.bottom, header, tabsHeight() + miniPlayer.takenHeight() + dp(8));
+        }
         if (atStart && listView.getPaddingTop() != before) {
             listView.layoutManager.scrollToPositionWithOffset(0, 0);
         }
@@ -326,7 +367,9 @@ abstract class PlumaMusicScreen extends BaseFragment implements PlumaMusicLibrar
         }
         // The rows take their colours when they are bound.
         if (listView != null) {
-            listView.adapter.notifyDataSetChanged();
+            for (UniversalRecyclerView list : lists()) {
+                list.adapter.notifyDataSetChanged();
+            }
         }
         if (contentView != null) {
             contentView.invalidate();

@@ -2,6 +2,8 @@ package org.telegram.pluma.music;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -18,6 +20,9 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.ImageLocation;
@@ -32,6 +37,7 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AudioPlayerAlert;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.CircularProgressDrawable;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
@@ -59,16 +65,16 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
 
     private final int ink, inverse;
     private final Root root;
-    private final PlumaMusicCoverView cover;
+    private final PlumaMusicStage stage;
+    private final PlumaMusicClipSwitch clipSwitch;
     private final LinearLayout names;
     private final TextView title, performer;
-    private final ImageView forward, like, more, play, lyricsButton, clipButton, downloadButton, nextButton;
+    private final ImageView forward, like, more, play, lyricsButton, downloadButton, nextButton;
     private final PlumaMusicGlyph playGlyph;
     private final CircularProgressDrawable waiting;
-    private final CircularProgressDrawable downloading;
-    private final PlumaMusicGlyph downloaded;
+    private final PlumaMusicDownloadSign downloadSign;
     private final PlumaMusicLine line;
-    private final TextView passed, left, preparing;
+    private final TextView passed, left;
     private final FrameLayout paneHolder;
     private final LinearLayout controls;
     private PlumaMusicLyrics lyrics;
@@ -78,11 +84,21 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
     private float compact;
     private ValueAnimator compactAnimator;
     private float coverScale = 1;
+    private final android.widget.FrameLayout notices;
     private ValueAnimator scaleAnimator;
+    // The clip on the whole screen: 0 is its place in the player, 1 the whole of the window.
+    private float full;
+    private boolean fullShown;
+    private ValueAnimator fullAnimator;
+    private View black;
+    private PlumaMusicClipControls clipControls;
+    private PlumaMusicClip.Asking asking;
 
     private MessageObject message;
     private TL_plumaMusic.TL_plumaMusicTrack track;
     private int account;
+    private int place = -1;
+    private PlumaMusicDownloads.State downloadState;
 
     private PlumaMusicPlayerSheet(Context context, Theme.ResourcesProvider resourcesProvider) {
         super(context, true, resourcesProvider);
@@ -97,8 +113,8 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         shadowDrawable = new android.graphics.drawable.ColorDrawable(0);
 
         root = new Root(context, dark);
-        cover = new PlumaMusicCoverView(context, resourcesProvider);
-        cover.setOnClickListener(v -> show(Pane.COVER));
+        stage = new PlumaMusicStage(context, resourcesProvider, this::tapStage);
+        clipSwitch = new PlumaMusicClipSwitch(context, ink, inverse, this::chooseClip);
         paneHolder = new FrameLayout(context);
 
         names = new LinearLayout(context);
@@ -134,13 +150,8 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         passed.setTextColor(Theme.multAlpha(ink, 0.55f));
         left = PlumaMusicUi.textView(context, 12, true, 1);
         left.setTextColor(Theme.multAlpha(ink, 0.55f));
-        preparing = PlumaMusicUi.textView(context, 12, true, 1);
-        preparing.setTextColor(Theme.multAlpha(ink, 0.7f));
-        preparing.setGravity(Gravity.CENTER);
-        preparing.setText(LocaleController.getString(R.string.PlumaMusicPreparing));
         times.addView(passed, PlumaMusicUi.at(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, false, Gravity.TOP, 0, 0, 0, 0));
         times.addView(left, PlumaMusicUi.at(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, true, Gravity.TOP, 0, 0, 0, 0));
-        times.addView(preparing, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
         controls.addView(times, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 18, SIDE, -4, SIDE, 0));
 
         playGlyph = new PlumaMusicGlyph(PlumaMusicGlyph.Kind.PLAY, 46, ink);
@@ -148,9 +159,9 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         play = new ImageView(context);
         play.setScaleType(ImageView.ScaleType.CENTER);
         waiting.setCallback(play);
-        play.setOnClickListener(v -> toggle());
-        final ImageView back = transport(context, PlumaMusicGlyph.Kind.PREVIOUS, R.string.AccDescrPrevious, v -> MediaController.getInstance().playPreviousMessage());
-        final ImageView ahead = transport(context, PlumaMusicGlyph.Kind.NEXT, R.string.Next, v -> MediaController.getInstance().playNextMessage());
+        play.setOnClickListener(PlumaMusicUi.felt(v -> toggle()));
+        final ImageView back = transport(context, PlumaMusicGlyph.Kind.PREVIOUS, R.string.AccDescrPrevious, v -> turn(false));
+        final ImageView ahead = transport(context, PlumaMusicGlyph.Kind.NEXT, R.string.Next, v -> turn(true));
         final FrameLayout transport = new FrameLayout(context);
         transport.addView(back, LayoutHelper.createFrame(72, 72, Gravity.CENTER, -104, 0, 0, 0));
         transport.addView(play, LayoutHelper.createFrame(80, 80, Gravity.CENTER));
@@ -164,30 +175,53 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         final LinearLayout bottom = new LinearLayout(context);
         bottom.setGravity(Gravity.CENTER_VERTICAL);
         lyricsButton = bottomButton(context, R.drawable.iv_quote, R.string.PlumaMusicLyrics, v -> show(pane == Pane.LYRICS ? Pane.COVER : Pane.LYRICS));
-        clipButton = bottomButton(context, R.drawable.msg_video, R.string.PlumaMusicClip, v -> PlumaMusicClip.open(this, account, track));
-        downloading = new CircularProgressDrawable(dp(19), dp(2), ink);
         downloadButton = bottomButton(context, R.drawable.msg_download, R.string.PlumaMusicDownload, v -> toggleDownload());
-        downloading.setCallback(downloadButton);
-        downloaded = new PlumaMusicGlyph(PlumaMusicGlyph.Kind.DOWNLOADED, 26, ink);
+        downloadButton.clearColorFilter();
+        downloadSign = new PlumaMusicDownloadSign(22, Theme.multAlpha(ink, 0.8f));
+        downloadButton.setImageDrawable(downloadSign);
         nextButton = bottomButton(context, R.drawable.msg_list, R.string.PlumaMusicUpNext, v -> show(pane == Pane.NEXT ? Pane.COVER : Pane.NEXT));
-        for (ImageView button : new ImageView[]{lyricsButton, clipButton, downloadButton, nextButton}) {
+        for (ImageView button : new ImageView[]{lyricsButton, downloadButton, nextButton}) {
             final FrameLayout place = new FrameLayout(context);
             place.addView(button, LayoutHelper.createFrame(48, 40, Gravity.CENTER));
+            org.telegram.ui.Components.ScaleStateListAnimator.apply(button, 0.12f, 1.8f);
             bottom.addView(place, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f));
         }
         controls.addView(bottom, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 14, 0, 14, 0));
 
-        for (View view : new View[]{cover, paneHolder, names, like, more, forward, controls}) {
+        for (View view : new View[]{stage, paneHolder, names, like, more, forward, clipSwitch, controls}) {
             root.addView(view);
         }
         setCustomView(root);
+        // What was done is told over the sheet, between the picture and the names.
+        notices = new android.widget.FrameLayout(context);
+        container.addView(notices, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
         update(false);
     }
 
     @Override
     protected boolean canDismissWithSwipe() {
         // A finger that moves a row, or the words back, does not move the sheet.
-        return !line.isDragging() && !(pane == Pane.NEXT && next.keepsTouch()) && !(pane == Pane.LYRICS && lyrics.keepsTouch());
+        return !fullShown && !line.isDragging() && !(pane == Pane.NEXT && next.keepsTouch()) && !(pane == Pane.LYRICS && lyrics.keepsTouch());
+    }
+
+    // Back takes away what lies over the player before the player itself.
+    @Override
+    public void onBackPressed() {
+        if (fullShown) {
+            setFull(false);
+        } else if (pane != Pane.COVER) {
+            show(Pane.COVER);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    private void turn(boolean next) {
+        if (next) {
+            MediaController.getInstance().playNextMessage();
+        } else {
+            MediaController.getInstance().playPreviousMessage();
+        }
     }
 
     private ImageView round(Context context, int icon, int description, View.OnClickListener onClick) {
@@ -195,7 +229,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         view.setBackground(Theme.createSimpleSelectorCircleDrawable(dp(36), Theme.multAlpha(ink, 0.13f), Theme.multAlpha(ink, 0.25f)));
         view.setPadding(dp(8), dp(8), dp(8), dp(8));
         view.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        view.setOnClickListener(onClick);
+        view.setOnClickListener(PlumaMusicUi.felt(onClick));
         return view;
     }
 
@@ -204,13 +238,13 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         view.setScaleType(ImageView.ScaleType.CENTER);
         view.setImageDrawable(new PlumaMusicGlyph(kind, 36, ink));
         view.setContentDescription(LocaleController.getString(description));
-        view.setOnClickListener(onClick);
+        view.setOnClickListener(PlumaMusicUi.felt(onClick));
         return view;
     }
 
     private ImageView bottomButton(Context context, int icon, int description, View.OnClickListener onClick) {
         final ImageView view = PlumaMusicUi.icon(context, icon, description);
-        view.setOnClickListener(onClick);
+        view.setOnClickListener(PlumaMusicUi.felt(onClick));
         paint(view, false);
         return view;
     }
@@ -246,6 +280,8 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         }
         PlumaMusicLibrary.getInstance(account).removeListener(this);
         PlumaMusicDownloads.getInstance(account).removeListener(this);
+        forgetClip();
+        stage.close();
         root.colours.onDetachedFromWindow();
     }
 
@@ -276,32 +312,223 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         message = playing.message;
         account = message.currentAccount;
         track = playing.track;
+        final int now = MediaController.getInstance().getPlumaPlace();
         if (another) {
-            cover.set(track, 360, 12);
+            forgetClip();
+            stage.set(track, !animated || place < 0 ? 0 : now > place == MediaController.getInstance().isPlumaOrderForward() ? 1 : -1);
             root.setColours(track);
-            title.setText(PlumaMusicUi.title(track, resourcesProvider));
+            PlumaMusicUi.change(title, PlumaMusicUi.title(track, resourcesProvider), animated);
             title.setTextColor(ink);
-            performer.setText(track.performer);
-            clipButton.setVisibility(track.has_clip ? View.VISIBLE : View.GONE);
-            ((View) clipButton.getParent()).setVisibility(track.has_clip ? View.VISIBLE : View.GONE);
+            PlumaMusicUi.change(performer, track.performer, animated);
+            downloadState = null;
             if (lyrics != null && pane == Pane.LYRICS) {
-                lyrics.set(account, track.id);
+                lyrics.set(account, track);
             }
             freshen();
         }
+        place = now;
+        if (!playing.watched && fullShown) {
+            setFull(false);
+        }
+        stage.setClip(playing.watched, playing.watched ? clipAspect : 1, animated);
+        clipSwitch.set(playing.watched, asking != null, animated);
+        showSwitch(track.has_clip || playing.watched, animated);
+        if (lyrics != null) {
+            lyrics.setFollows(!playing.watched);
+        }
         final boolean waits = PlumaMusicPlayer.isWaiting(), plays = PlumaMusicPlayer.isPlaying();
         playGlyph.setPlaying(plays, animated);
-        play.setImageDrawable(waits ? waiting : playGlyph);
+        wait(waits);
         play.setContentDescription(LocaleController.getString(plays ? R.string.AccActionPause : R.string.AccActionPlay));
-        preparing.setVisibility(waits ? View.VISIBLE : View.INVISIBLE);
         line.setEnabled(!waits);
-        scaleCover(plays || waits ? 1 : 0.86f, animated);
-        updateLike();
+        scaleCover(plays || waits || playing.watched ? 1 : 0.86f, animated);
+        if (clipControls != null) {
+            clipControls.set(message, track);
+            clipControls.setPlaying(plays);
+        }
+        updateLike(animated && !another);
         updateDownload();
         if (next != null) {
             next.update();
         }
         updateProgress();
+    }
+
+    // The circle in the place of the button comes when the wait is one to notice.
+    private final Runnable showWaiting = () -> play().setImageDrawable(waiting());
+
+    private ImageView play() {
+        return play;
+    }
+
+    private CircularProgressDrawable waiting() {
+        return waiting;
+    }
+
+    private void wait(boolean waits) {
+        AndroidUtilities.cancelRunOnUIThread(showWaiting);
+        if (!waits) {
+            play.setImageDrawable(playGlyph);
+        } else if (play.getDrawable() != waiting) {
+            AndroidUtilities.runOnUIThread(showWaiting, 350);
+        }
+    }
+
+    // --- The clip ---
+
+    private float clipAspect = 16 / 9f;
+
+    private void showSwitch(boolean shown, boolean animated) {
+        if (shown == (clipSwitch.getTag() != null)) {
+            return;
+        }
+        clipSwitch.setTag(shown ? this : null);
+        clipSwitch.animate().cancel();
+        if (shown) {
+            clipSwitch.setVisibility(View.VISIBLE);
+        }
+        if (!animated) {
+            clipSwitch.setAlpha(shown ? 1 : 0);
+            clipSwitch.setVisibility(shown ? View.VISIBLE : View.GONE);
+            return;
+        }
+        clipSwitch.setScaleX(shown ? 0.8f : 1);
+        clipSwitch.setScaleY(shown ? 0.8f : 1);
+        clipSwitch.animate().alpha(shown ? 1 : 0).scaleX(shown ? 1 : 0.8f).scaleY(shown ? 1 : 0.8f).setDuration(260)
+                .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).withEndAction(shown ? null : () -> clipSwitch.setVisibility(View.GONE)).start();
+    }
+
+    private void forgetClip() {
+        if (asking != null) {
+            asking.cancel();
+            asking = null;
+        }
+    }
+
+    // The song plays on until its clip is here.
+    private void chooseClip(boolean wanted) {
+        final PlumaMusicFile playing = PlumaMusicPlayer.current();
+        if (playing == null) {
+            return;
+        }
+        PlumaMusicUi.thud();
+        final boolean asked = asking != null;
+        forgetClip();
+        if (!wanted || asked) {
+            clipSwitch.set(playing.watched && wanted, false, true);
+            if (!wanted) {
+                PlumaMusicClip.take(playing, null);
+            }
+            return;
+        }
+        asking = PlumaMusicClip.ask(account, track.id, (clip, error) -> {
+            asking = null;
+            final PlumaMusicFile now = PlumaMusicPlayer.current();
+            if (now != playing || isDismissed()) {
+                return;
+            }
+            if (clip == null) {
+                clipSwitch.set(false, false, true);
+                PlumaMusicUi.wrong();
+                BulletinFactory.of(notices, null).createErrorBulletin(PlumaMusicRules.PREPARING.equals(error) || PlumaMusicRules.floodWait(error) > 0
+                        ? PlumaMusicApi.message(error, R.string.PlumaMusicClipUnavailable) : LocaleController.getString(R.string.PlumaMusicClipUnavailable)).show();
+                return;
+            }
+            clipAspect = PlumaMusicClip.aspectOf(clip);
+            PlumaMusicClip.take(playing, clip);
+        });
+        clipSwitch.set(false, asking != null, true);
+    }
+
+    private void tapStage() {
+        if (fullShown) {
+            clipControls.toggle();
+        } else if (pane != Pane.COVER) {
+            PlumaMusicUi.tick();
+            show(Pane.COVER);
+        } else if (PlumaMusicPlayer.current() != null && PlumaMusicPlayer.current().watched) {
+            PlumaMusicUi.thud();
+            setFull(true);
+        }
+    }
+
+    // The clip grows out of its place to the whole screen, turning with it, and back.
+    private void setFull(boolean shown) {
+        if (fullShown == shown) {
+            return;
+        }
+        fullShown = shown;
+        if (shown && black == null) {
+            black = new View(getContext());
+            black.setBackgroundColor(0xff000000);
+            black.setClickable(true);
+            clipControls = new PlumaMusicClipControls(getContext(), this::toggle, () -> setFull(false));
+            root.addView(black);
+            root.addView(clipControls);
+            clipControls.set(message, track);
+            clipControls.setPlaying(PlumaMusicPlayer.isPlaying());
+        }
+        if (shown) {
+            for (ViewGroup up = root; up != null && up != container.getParent(); up = up.getParent() instanceof ViewGroup ? (ViewGroup) up.getParent() : null) {
+                up.setClipChildren(false);
+                up.setClipToPadding(false);
+            }
+            black.bringToFront();
+            stage.bringToFront();
+            clipControls.bringToFront();
+            black.setVisibility(View.VISIBLE);
+            clipControls.progress();
+        } else {
+            clipControls.show(false);
+        }
+        bars(!shown);
+        if (fullAnimator != null) {
+            fullAnimator.cancel();
+        }
+        fullAnimator = ValueAnimator.ofFloat(full, shown ? 1 : 0);
+        fullAnimator.setDuration(480);
+        fullAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+        fullAnimator.addUpdateListener(animator -> {
+            full = (Float) animator.getAnimatedValue();
+            root.place();
+        });
+        fullAnimator.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (cancelled) {
+                    return;
+                }
+                if (fullShown) {
+                    clipControls.show(true);
+                } else {
+                    black.setVisibility(View.GONE);
+                    for (View view : new View[]{paneHolder, names, like, more, forward, clipSwitch, controls}) {
+                        view.bringToFront();
+                    }
+                }
+            }
+        });
+        fullAnimator.start();
+    }
+
+    private void bars(boolean shown) {
+        if (getWindow() == null) {
+            return;
+        }
+        final WindowInsetsControllerCompat bars = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+        bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (shown) {
+            bars.show(WindowInsetsCompat.Type.systemBars());
+        } else {
+            bars.hide(WindowInsetsCompat.Type.systemBars());
+        }
     }
 
     // The track of a queue or of a message is as it was then: whether it has a clip is known later.
@@ -315,8 +542,12 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             }
             final TL_plumaMusic.TL_plumaMusicTrack now = (TL_plumaMusic.TL_plumaMusicTrack) answer.objects.get(0);
             track.has_clip = now.has_clip;
-            clipButton.setVisibility(now.has_clip ? View.VISIBLE : View.GONE);
-            ((View) clipButton.getParent()).setVisibility(now.has_clip ? View.VISIBLE : View.GONE);
+            final PlumaMusicFile playing = PlumaMusicPlayer.current();
+            showSwitch(now.has_clip || playing != null && playing.watched, true);
+            if (!track.performer.equals(now.performer)) {
+                track.performer = now.performer; // everybody it is by may have become known since
+                PlumaMusicUi.change(performer, track.performer, true);
+            }
         });
     }
 
@@ -331,6 +562,9 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         line.setValue(message.audioProgress);
         line.setBuffered(message.bufferedProgress);
         showTime(message.audioProgressSec);
+        if (fullShown) {
+            clipControls.progress();
+        }
         if (lyrics != null && pane == Pane.LYRICS) {
             lyrics.follow(MediaController.getInstance().getProgressMs(message), true);
         }
@@ -364,11 +598,10 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         actions().saveTrack(track, !PlumaMusicLibrary.getInstance(account).hasTrack(track.id));
     }
 
-    private void updateLike() {
+    private void updateLike(boolean animated) {
         final boolean saved = PlumaMusicLibrary.getInstance(account).hasTrack(track.id);
-        like.setImageResource(saved ? R.drawable.media_like_active : R.drawable.msg_input_like);
+        PlumaMusicUi.change(like, saved ? R.drawable.media_like_active : R.drawable.msg_input_like, ink, animated);
         like.setContentDescription(LocaleController.getString(saved ? R.string.PlumaMusicRemoveFromLibrary : R.string.PlumaMusicAddToLibrary));
-        PlumaMusicUi.tint(like, ink);
     }
 
     private void toggleDownload() {
@@ -377,32 +610,27 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         if (state == PlumaMusicDownloads.State.NONE) {
             actions().download(Collections.singletonList(track), null);
         } else {
-            downloads.remove(Collections.singletonList(track));
+            actions().removeDownload(Collections.singletonList(track), state == PlumaMusicDownloads.State.DONE);
         }
     }
 
     private void updateDownload() {
-        final PlumaMusicDownloads.State state = PlumaMusicDownloads.getInstance(account).stateOf(Collections.singletonList(track));
+        final PlumaMusicDownloads downloads = PlumaMusicDownloads.getInstance(account);
+        final PlumaMusicDownloads.State state = downloads.stateOf(Collections.singletonList(track));
         final boolean loading = state == PlumaMusicDownloads.State.LOADING, done = state == PlumaMusicDownloads.State.DONE;
-        if (loading) {
-            downloading.setColor(Theme.multAlpha(ink, 0.8f));
-            downloadButton.clearColorFilter();
-            downloadButton.setImageDrawable(downloading);
-        } else {
-            if (done) {
-                downloadButton.clearColorFilter();
-                downloadButton.setImageDrawable(downloaded);
-            } else {
-                downloadButton.setImageResource(R.drawable.msg_download);
-                PlumaMusicUi.tint(downloadButton, Theme.multAlpha(ink, 0.7f));
-            }
+        final boolean known = downloadState != null;
+        downloadSign.set(state, downloads.progressOf(track.id), known);
+        if (known && done && downloadState == PlumaMusicDownloads.State.LOADING) {
+            PlumaMusicUi.done();
+            actions().downloaded();
         }
+        downloadState = state;
         downloadButton.setContentDescription(LocaleController.getString(done ? R.string.PlumaMusicRemoveDownload : loading ? R.string.AccActionCancelDownload : R.string.PlumaMusicDownload));
     }
 
     @Override
     public void onMusicLibraryChanged() {
-        updateLike();
+        updateLike(true);
     }
 
     @Override
@@ -411,7 +639,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
     }
 
     private PlumaMusicActions actions() {
-        return new PlumaMusicActions(LaunchActivity.getSafeLastFragment(), account, container, this::dismiss);
+        return new PlumaMusicActions(LaunchActivity.getSafeLastFragment(), account, container, this::dismiss).noticesIn(notices);
     }
 
     private void showMenu(View anchor) {
@@ -437,13 +665,18 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         if (pane == shown) {
             return;
         }
+        if (PlumaMusicPlayer.current() == null) {
+            return;
+        }
         pane = shown;
+        stage.setSkips(shown == Pane.COVER);
         if (shown == Pane.LYRICS) {
             if (lyrics == null) {
                 lyrics = new PlumaMusicLyrics(getContext(), ink);
                 paneHolder.addView(lyrics, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             }
-            lyrics.set(account, track.id);
+            lyrics.setFollows(!PlumaMusicPlayer.current().watched);
+            lyrics.set(account, track);
         } else if (shown == Pane.NEXT && next == null) {
             next = new PlumaMusicNext(getContext(), ink, inverse);
             paneHolder.addView(next, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
@@ -455,9 +688,10 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
                 if (on) {
                     view.setVisibility(View.VISIBLE);
                     view.setAlpha(0);
-                    view.animate().alpha(1).setDuration(220).setStartDelay(80).start();
+                    view.setTranslationY(dp(36));
+                    view.animate().alpha(1).translationY(0).setDuration(380).setStartDelay(60).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
                 } else {
-                    view.animate().alpha(0).setDuration(120).setStartDelay(0).withEndAction(() -> view.setVisibility(View.GONE)).start();
+                    view.animate().alpha(0).translationY(dp(24)).setDuration(160).setStartDelay(0).setInterpolator(CubicBezierInterpolator.EASE_IN).withEndAction(() -> view.setVisibility(View.GONE)).start();
                 }
             }
         }
@@ -508,6 +742,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         private final Path clip = new Path();
         private final boolean dark;
         private int[] family = new int[3];
+        private final int[] origin = new int[2];
 
         Root(Context context, boolean dark) {
             super(context);
@@ -520,7 +755,13 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             colours.setCrossfadeDuration(400);
         }
 
+        // The colours of the sheet come from the cover, also from one that is found later.
+        private TL_plumaMusic.TL_plumaMusicTrack coloured;
+        private final PlumaMusicCovers.Waiter waiter = () -> setColours(coloured);
+
         void setColours(TL_plumaMusic.TL_plumaMusicTrack track) {
+            coloured = track;
+            PlumaMusicCovers.getInstance(currentAccount).want(track, waiter);
             family = PlumaMusicPalette.of(track.album_id == 0 ? track.id : track.album_id);
             if (track.cover == null) {
                 colours.clearImage();
@@ -548,9 +789,21 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             }
             forward.measure(MeasureSpec.makeMeasureSpec(dp(40), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(40), MeasureSpec.EXACTLY));
             final int side = largeSide(width, height);
-            cover.measure(MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY));
+            stage.measure(MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY));
+            clipSwitch.measure(0, 0);
+            if (black != null) {
+                final int w = container.getMeasuredWidth(), h = container.getMeasuredHeight();
+                black.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+                final boolean turned = turned(w, h);
+                clipControls.measure(MeasureSpec.makeMeasureSpec(turned ? h : w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(turned ? w : h, MeasureSpec.EXACTLY));
+            }
             names.measure(MeasureSpec.makeMeasureSpec(width - dp(SIDE * 2 + 92), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(60), MeasureSpec.EXACTLY));
             paneHolder.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(Math.max(0, controlsTop(height) - paneTop()), MeasureSpec.EXACTLY));
+        }
+
+        // A wide clip lies across a tall screen.
+        private boolean turned(int width, int height) {
+            return width < height && stage.aspect() > 1;
         }
 
         private int insets() {
@@ -580,7 +833,13 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             paneHolder.layout(0, paneTop(), width, paneTop() + paneHolder.getMeasuredHeight());
             final boolean rtl = LocaleController.isRTL;
             forward.layout(rtl ? dp(20) : width - dp(60), dp(14), rtl ? dp(60) : width - dp(20), dp(54));
-            cover.layout(0, 0, cover.getMeasuredWidth(), cover.getMeasuredHeight());
+            stage.layout(0, 0, stage.getMeasuredWidth(), stage.getMeasuredHeight());
+            clipSwitch.layout((width - clipSwitch.getMeasuredWidth()) / 2, dp(20), (width + clipSwitch.getMeasuredWidth()) / 2, dp(20) + clipSwitch.getMeasuredHeight());
+            if (black != null) {
+                getLocationInWindow(origin);
+                black.layout(-origin[0], -origin[1], black.getMeasuredWidth() - origin[0], black.getMeasuredHeight() - origin[1]);
+                clipControls.layout(0, 0, clipControls.getMeasuredWidth(), clipControls.getMeasuredHeight());
+            }
             names.layout(0, 0, names.getMeasuredWidth(), names.getMeasuredHeight());
             like.layout(0, 0, dp(36), dp(36));
             more.layout(0, 0, dp(36), dp(36));
@@ -595,7 +854,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
 
         // The places of what moves, for compact and coverScale of now.
         void place() {
-            final int width = getWidth(), height = getHeight(), side = cover.getMeasuredWidth();
+            final int width = getWidth(), height = getHeight(), side = stage.getMeasuredWidth();
             if (width == 0 || side == 0) {
                 return;
             }
@@ -605,13 +864,33 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             final float largeX = (width - side) / 2f, largeY = coverTop() + Math.max(0, (free - side) / 2f);
             final float smallX = rtl ? width - dp(SIDE) - small : dp(SIDE), smallY = dp(60);
             final float shown = AndroidUtilities.lerp(side * coverScale, small, compact);
-            cover.setPivotX(0);
-            cover.setPivotY(0);
-            cover.setScaleX(shown / side);
-            cover.setScaleY(shown / side);
-            cover.setTranslationX(AndroidUtilities.lerp(largeX + side * (1 - coverScale) / 2, smallX, compact));
-            cover.setTranslationY(AndroidUtilities.lerp(largeY + side * (1 - coverScale) / 2, smallY, compact));
-            cover.setClickable(compact > 0.5f);
+            float scale0 = shown / side, turn = 0;
+            float x0 = AndroidUtilities.lerp(largeX + side / 2f, smallX + small / 2, compact);
+            float y0 = AndroidUtilities.lerp(largeY + side / 2f, smallY + small / 2, compact);
+            float corners = AndroidUtilities.lerp(1, side / small * 8 / 12, compact);
+            if (full > 0 && black != null) {
+                final int w = black.getWidth(), h = black.getHeight();
+                final boolean turned = turned(w, h);
+                final float across = turned ? h : w, down = turned ? w : h;
+                final float middleX = black.getLeft() + w / 2f, middleY = black.getTop() + h / 2f;
+                x0 = AndroidUtilities.lerp(x0, middleX, full);
+                y0 = AndroidUtilities.lerp(y0, middleY, full);
+                scale0 = AndroidUtilities.lerp(scale0, Math.min(across / side, down / (side / stage.aspect())), full);
+                turn = turned ? 90 * full : 0;
+                corners *= 1 - full;
+                black.setAlpha(Math.min(1, full * 1.4f));
+                clipControls.setTranslationX(middleX - clipControls.getMeasuredWidth() / 2f);
+                clipControls.setTranslationY(middleY - clipControls.getMeasuredHeight() / 2f);
+                clipControls.setRotation(turned ? 90 : 0);
+            }
+            stage.setPivotX(side / 2f);
+            stage.setPivotY(side / 2f);
+            stage.setScaleX(scale0);
+            stage.setScaleY(scale0);
+            stage.setRotation(turn);
+            stage.setTranslationX(x0 - side / 2f);
+            stage.setTranslationY(y0 - side / 2f);
+            stage.setCornerScale(corners);
 
             final float buttonsX = rtl ? dp(SIDE) : width - dp(SIDE) - dp(80);
             final float namesLargeY = controlsTop(height) - dp(62), namesSmallY = dp(58);
@@ -619,6 +898,9 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             final float inset = AndroidUtilities.lerp(0, dp(68), compact);
             names.setTranslationX(rtl ? width - dp(SIDE) - names.getMeasuredWidth() - inset : dp(SIDE) + inset);
             names.setTranslationY(y);
+            if (notices != null) {
+                notices.setTranslationY(AndroidUtilities.lerp(namesLargeY, controlsTop(height), compact) - height);
+            }
             // Beside the small picture there is less room for the names.
             names.setPadding(rtl ? (int) inset : 0, 0, rtl ? 0 : (int) inset, 0);
             final float scale = AndroidUtilities.lerp(1, 0.84f, compact);

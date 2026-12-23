@@ -25,6 +25,18 @@ import org.telegram.utils.glass.source.GlassSourceRenderNode;
 
 import java.util.ArrayList;
 import java.util.List;
+import android.animation.ValueAnimator;
+import android.view.Gravity;
+import android.view.VelocityTracker;
+import android.view.ViewConfiguration;
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.RecyclerView;
+import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.Utilities;
+import org.telegram.ui.Components.CubicBezierInterpolator;
+import org.telegram.ui.Components.UniversalRecyclerView;
+import org.telegram.ui.Components.blur3.utils.Blur3Utils;
+import java.util.Arrays;
 
 // The first screen of the section, a page of the app's tabs: the home, the library and the search
 // under one header.
@@ -34,6 +46,12 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
     private Section section = Section.HOME;
     private Section before = Section.HOME;
     private PlumaMusicHeader header;
+    private PlumaMusicBar bar;
+    // The library lies beside the home: a finger moves from one to the other.
+    private UniversalRecyclerView libraryView;
+    // 0 is the home (or the search, which has its list), 1 the library.
+    private float progress;
+    private ValueAnimator pageAnimator;
     private PlumaMusicCells.StateView state;
     private PlumaMusicCells.PillsView pills;
 
@@ -65,10 +83,31 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
             if (answer instanceof TL_plumaMusic.TL_home) {
                 homes[currentAccount] = (TL_plumaMusic.TL_home) answer;
                 homeUsers[currentAccount] = getUserConfig().getClientUserId();
+                final boolean first = home == null;
                 home = new PlumaMusicHome(homes[currentAccount].sections);
+                completeHome();
+                if (first && section != Section.SEARCH) {
+                    arrive();
+                    return;
+                }
             }
             update(true);
         });
+    }
+
+    // The pictures of what the server has just met come after its answer.
+    private int completed;
+
+    private void completeHome() {
+        if (!home.isBare() || completed >= PlumaMusicCovers.PAGE_AFTER_MS.length) {
+            completed = 0;
+            return;
+        }
+        AndroidUtilities.runOnUIThread(() -> {
+            if (!isFinishing()) {
+                loadHome();
+            }
+        }, PlumaMusicCovers.PAGE_AFTER_MS[completed++]);
     }
 
     // --- The library ---
@@ -83,10 +122,11 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         savedError = null;
         saved.load(currentAccount, (items, error) -> {
             savedError = error;
+            final boolean first = savedRows == null;
             if (items != null) {
                 savedRows = PlumaMusicArtistActivity.pairs(recentlySaved(items));
             }
-            update(true);
+            updateLibrary(!first);
         });
     }
 
@@ -108,16 +148,21 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
     // --- The search ---
 
     private PlumaMusicSearch search;
-    private static final int LINE_RECENT = 100, LINE_SUGGESTION = 101, LINE_DOWNLOADED = 102;
+    private static final int LINE_RECENT = 100, LINE_SUGGESTION = 101;
     // Of each kind on the tab of everything.
     private static final int FEW_ARTISTS = 3, FEW_TRACKS = 6;
 
     @Override
     public boolean onFragmentCreate() {
         super.onFragmentCreate();
-        search = new PlumaMusicSearch(currentAccount, () -> {
-            if (section == Section.SEARCH) {
-                update(false);
+        search = new PlumaMusicSearch(currentAccount, answered -> {
+            if (section != Section.SEARCH || listView == null) {
+                return;
+            }
+            if (answered) {
+                arrive();
+            } else {
+                listView.adapter.update(false);
             }
         });
         if (homes[currentAccount] != null && homeUsers[currentAccount] == getUserConfig().getClientUserId()) {
@@ -161,6 +206,9 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
 
     @Override
     public View createView(Context context) {
+        libraryView = null;
+        savedSkeleton = null;
+        savedState = null;
         super.createView(context);
         if (home != null) {
             home = new PlumaMusicHome(homes[currentAccount].sections); // the titles in the language of now
@@ -170,11 +218,6 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
                 string(R.string.PlumaMusicAll), string(R.string.PlumaMusicTracks), string(R.string.PlumaMusicAlbums),
                 string(R.string.PlumaMusicArtists), string(R.string.PlumaMusicPlaylists)}, search::select);
         header = new PlumaMusicHeader(context, this, getBaseSimpleGlass(), new PlumaMusicHeader.Delegate() {
-            @Override
-            public void onSection(Section chosen) {
-                setSection(chosen);
-            }
-
             @Override
             public void onProfile() {
                 openProfile();
@@ -191,10 +234,197 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
             }
         });
         contentView.addView(header, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        libraryView = new UniversalRecyclerView(this, (items, adapter) -> fillLibrary(items), (item, view, position, x, y) -> onItemClick(item, view),
+                (item, view, position, x, y) -> onItemLongClick(item, view));
+        libraryView.adapter.setApplyBackground(false);
+        libraryView.setClipToPadding(false);
+        libraryView.setVerticalScrollBarEnabled(false);
+        libraryView.setOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int state) {
+                onListMoves(state != RecyclerView.SCROLL_STATE_IDLE);
+            }
+        });
+        contentView.addView(libraryView, contentView.indexOfChild(listView) + 1, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        bar = new PlumaMusicBar(context, resourceProvider, getBaseSimpleGlass().factory, this::setSection);
+        contentView.addView(bar, PlumaMusicUi.at(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, true, Gravity.CENTER_VERTICAL, 0, 0, 1, 0));
+        bar.show(section != Section.SEARCH, false);
         header.setSection(section, false);
         ViewCompat.setOnApplyWindowInsetsListener(fragmentView, this::onWindowInsets);
         listView.adapter.update(false);
+        libraryView.adapter.update(false);
+        place(section == Section.LIBRARY ? 1 : 0);
         return fragmentView;
+    }
+
+    // The glass over the pages shows both of them as they move.
+    @Override
+    protected void onViewCreated(View view) {
+        super.onViewCreated(view);
+        glassEngine.addScrolledView(libraryView);
+        getBaseSimpleGlass().setCapture((canvas, position) -> {
+            for (UniversalRecyclerView list : lists()) {
+                if (list.getVisibility() == View.VISIBLE) {
+                    Blur3Utils.captureRelativeParent(list, canvas, position, list, contentView);
+                }
+            }
+        });
+    }
+
+    @Override
+    protected List<UniversalRecyclerView> lists() {
+        return libraryView == null ? super.lists() : Arrays.asList(listView, libraryView);
+    }
+
+    @Override
+    protected void update(boolean animated) {
+        super.update(animated);
+        updateLibrary(animated);
+    }
+
+    private void updateLibrary(boolean animated) {
+        if (libraryView != null) {
+            libraryView.adapter.update(animated);
+        }
+    }
+
+    // --- The two pages ---
+
+    private void place(float progress) {
+        this.progress = progress;
+        final float width = contentView.getWidth() == 0 ? AndroidUtilities.displaySize.x : contentView.getWidth();
+        final float way = LocaleController.isRTL ? -width : width;
+        listView.setTranslationX(-way * progress);
+        libraryView.setTranslationX(way * (1 - progress));
+        listView.setVisibility(progress < 1 ? View.VISIBLE : View.INVISIBLE);
+        libraryView.setVisibility(progress > 0 ? View.VISIBLE : View.INVISIBLE);
+        header.setProgress(progress);
+        bar.setProgress(progress);
+        glassEngine.invalidate();
+    }
+
+    private void turn(float to, float velocity) {
+        if (pageAnimator != null) {
+            pageAnimator.cancel();
+        }
+        if (progress == to) {
+            place(to);
+            return;
+        }
+        pageAnimator = ValueAnimator.ofFloat(progress, to);
+        pageAnimator.setDuration((long) Math.max(220, 460 - Math.min(240, Math.abs(velocity) / 12)));
+        pageAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+        pageAnimator.addUpdateListener(animator -> place((Float) animator.getAnimatedValue()));
+        pageAnimator.start();
+    }
+
+    private float downX, downY, startProgress;
+    private boolean mayMove, moving;
+    private VelocityTracker velocity;
+
+    // From the home the finger goes on to the library and from there back; the other ways are those of
+    // the app's tabs.
+    private boolean leadsInside(boolean forward) {
+        return section == Section.HOME && forward || section == Section.LIBRARY && !forward;
+    }
+
+    @Override
+    protected boolean onSwipe(MotionEvent event) {
+        if (libraryView == null) {
+            return false;
+        }
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                mayMove = section != Section.SEARCH;
+                moving = false;
+                downX = event.getX();
+                downY = event.getY();
+                if (velocity != null) {
+                    velocity.recycle();
+                }
+                velocity = VelocityTracker.obtain();
+                velocity.addMovement(event);
+                return false;
+            case MotionEvent.ACTION_MOVE: {
+                if (velocity == null) {
+                    return false;
+                }
+                velocity.addMovement(event);
+                final float dx = event.getX() - downX, dy = event.getY() - downY;
+                if (!moving && mayMove) {
+                    final int slop = ViewConfiguration.get(getContext()).getScaledPagingTouchSlop();
+                    if (Math.abs(dy) > slop && Math.abs(dy) > Math.abs(dx)) {
+                        mayMove = false;
+                    } else if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                        final boolean forward = dx < 0 != LocaleController.isRTL;
+                        if (!leadsInside(forward) || isTakenInside(event, dx < 0)) {
+                            mayMove = false;
+                        } else {
+                            moving = true;
+                            downX = event.getX();
+                            if (pageAnimator != null) {
+                                pageAnimator.cancel();
+                            }
+                            startProgress = progress;
+                            contentView.getParent().requestDisallowInterceptTouchEvent(true);
+                            if (savedRows == null) {
+                                loadSaved();
+                            }
+                        }
+                    }
+                }
+                if (moving) {
+                    final float moved = (event.getX() - downX) / Math.max(1, contentView.getWidth()) * (LocaleController.isRTL ? -1 : 1);
+                    place(Math.max(0, Math.min(1, startProgress - moved)));
+                }
+                return moving;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                final boolean moved = moving;
+                if (moved) {
+                    velocity.computeCurrentVelocity(1000);
+                    final float speed = velocity.getXVelocity() * (LocaleController.isRTL ? -1 : 1);
+                    final boolean library = Math.abs(speed) > dp(300) ? speed < 0 : progress > 0.5f;
+                    if (library != (section == Section.LIBRARY)) {
+                        PlumaMusicUi.tick();
+                        section = library ? Section.LIBRARY : Section.HOME;
+                    }
+                    turn(library ? 1 : 0, speed);
+                }
+                if (velocity != null) {
+                    velocity.recycle();
+                    velocity = null;
+                }
+                moving = mayMove = false;
+                return moved;
+            }
+            default:
+                return moving;
+        }
+    }
+
+    // A shelf under the finger that has more cards that way.
+    private boolean isTakenInside(MotionEvent event, boolean left) {
+        if (PlumaMusicShelfCell.takesSwipe(pills, event, left)) {
+            return true;
+        }
+        final UniversalRecyclerView list = section == Section.LIBRARY ? libraryView : listView;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            final View child = list.getChildAt(i);
+            if (child instanceof PlumaMusicShelfCell && ((PlumaMusicShelfCell) child).takesSwipe(event, left)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    protected void onListMoves(boolean moves) {
+        if (bar != null) {
+            bar.setQuiet(moves);
+        }
     }
 
     private WindowInsetsCompat onWindowInsets(View view, WindowInsetsCompat insets) {
@@ -214,16 +444,28 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         if (chosen == Section.SEARCH) {
             before = section;
         }
+        final Section left = section;
         section = chosen;
         header.setSection(chosen, true);
+        bar.show(chosen != Section.SEARCH, true);
         if (chosen == Section.LIBRARY && savedRows == null) {
             loadSaved();
         }
         if (chosen == Section.HOME) {
             refreshHome();
         }
-        listView.adapter.update(false);
-        listView.scrollToPosition(0);
+        if (chosen == Section.SEARCH || left == Section.SEARCH) {
+            // The search takes the place of the page it was opened from.
+            if (pageAnimator != null) {
+                pageAnimator.cancel();
+            }
+            place(chosen == Section.LIBRARY ? 1 : 0);
+            listView.adapter.update(false);
+            listView.scrollToPosition(0);
+            PlumaMusicUi.rise(chosen == Section.LIBRARY ? libraryView : listView, null);
+        } else {
+            turn(chosen == Section.LIBRARY ? 1 : 0, 0);
+        }
     }
 
     // The user's own profile is a page of the same tabs.
@@ -269,15 +511,10 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         if (state == null) {
             return;
         }
-        switch (section) {
-            case HOME:
-                fillHome(items);
-                break;
-            case LIBRARY:
-                fillLibrary(items);
-                break;
-            default:
-                fillSearch(items);
+        if (section == Section.SEARCH) {
+            fillSearch(items);
+        } else {
+            fillHome(items);
         }
     }
 
@@ -287,7 +524,7 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
                 items.add(UItem.asCustom(state.offline(() -> presentFragment(new PlumaMusicDownloadsActivity()))));
                 return;
             }
-            items.add(UItem.asCustom(homeError == null ? state.loading() : state.error(homeError, () -> {
+            items.add(UItem.asCustom(homeError == null ? skeleton.of(PlumaMusicSkeleton.Look.HOME) : state.error(homeError, () -> {
                 loadHome();
                 update(true);
             })));
@@ -303,23 +540,36 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         }
     }
 
+    // The parts of the library, the three playlists the section keeps itself, and what was added last.
+    private final PlumaMusicItem[] own = {PlumaMusicItem.own(PlumaMusicItem.Kind.LIKED), PlumaMusicItem.own(PlumaMusicItem.Kind.RECENT),
+            PlumaMusicItem.own(PlumaMusicItem.Kind.DOWNLOADS)};
+    private final Utilities.Callback<PlumaMusicListActivity.Part> openPart = part -> presentFragment(new PlumaMusicListActivity(part));
+    private PlumaMusicSkeleton savedSkeleton;
+    private PlumaMusicCells.StateView savedState;
+
     private void fillLibrary(ArrayList<UItem> items) {
-        final PlumaMusicListActivity.Part[] parts = PlumaMusicListActivity.Part.values();
-        final int[] icons = {R.drawable.msg_list, R.drawable.msg_openprofile, R.drawable.msg_media, R.drawable.files_music, R.drawable.msg_recent};
-        for (int i = 0; i < parts.length; i++) {
-            items.add(PlumaMusicCells.LineCell.Factory.of(1 + i, icons[i], string(PlumaMusicListActivity.title(parts[i])), false, true, false));
-        }
-        items.add(PlumaMusicCells.LineCell.Factory.of(LINE_DOWNLOADED, R.drawable.msg_download, string(R.string.PlumaMusicDownloaded), false, true, true));
-        if (savedError != null) {
-            items.add(UItem.asCustom(state.error(savedError, () -> {
-                loadSaved();
-                update(true);
-            })));
-        } else if (savedRows != null && !savedRows.isEmpty()) {
+        items.add(PlumaMusicCells.PartsRow.Factory.of(openPart, PlumaMusicListActivity.Part.PLAYLISTS, PlumaMusicListActivity.Part.ARTISTS));
+        items.add(PlumaMusicCells.PartsRow.Factory.of(openPart, PlumaMusicListActivity.Part.ALBUMS, PlumaMusicListActivity.Part.TRACKS));
+        items.add(PlumaMusicCells.TrioFactory.of(own, actions));
+        if (savedRows != null && !savedRows.isEmpty()) {
             items.add(PlumaMusicCells.HeaderCell.Factory.of(string(R.string.PlumaMusicRecentlyAdded), null));
             for (PlumaMusicItem[] row : savedRows) {
                 items.add(PlumaMusicCells.GridRow.Factory.of(row, actions));
             }
+        } else if (savedError != null) {
+            if (savedState == null) {
+                savedState = new PlumaMusicCells.StateView(getContext(), resourceProvider);
+            }
+            items.add(UItem.asCustom(savedState.error(savedError, () -> {
+                loadSaved();
+                updateLibrary(true);
+            })));
+        } else if (savedRows == null) {
+            if (savedSkeleton == null) {
+                savedSkeleton = new PlumaMusicSkeleton(getContext(), resourceProvider);
+            }
+            items.add(PlumaMusicCells.HeaderCell.Factory.of(string(R.string.PlumaMusicRecentlyAdded), null));
+            items.add(UItem.asCustom(savedSkeleton.of(PlumaMusicSkeleton.Look.GRID)));
         }
     }
 
@@ -344,11 +594,7 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
             if (search.isSearching()) {
                 items.add(UItem.asCustom(pills));
             }
-            final List<String> suggestions = search.getSuggestions();
-            for (int i = 0; i < suggestions.size(); i++) {
-                items.add(PlumaMusicCells.LineCell.Factory.of(LINE_SUGGESTION, R.drawable.msg_search, suggestions.get(i), false, false, i == suggestions.size() - 1));
-            }
-            items.add(UItem.asCustom(state.loading()));
+            fillHints(items);
             return;
         }
         items.add(UItem.asCustom(pills));
@@ -393,6 +639,32 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         }
     }
 
+    // While the user types: a few whole queries, then the artists and the songs known by such a name,
+    // with their pictures.
+    private static final int MOST_LINES = 4;
+
+    private void fillHints(ArrayList<UItem> items) {
+        final List<String> suggestions = search.getSuggestions();
+        final List<PlumaMusicItem> hints = search.getHints();
+        final int lines = Math.min(suggestions.size(), hints.isEmpty() ? suggestions.size() : MOST_LINES);
+        for (int i = 0; i < lines; i++) {
+            items.add(PlumaMusicCells.LineCell.Factory.of(LINE_SUGGESTION, R.drawable.msg_search,
+                    PlumaMusicUi.marked(suggestions.get(i), search.getTyped(), resourceProvider), false, false, i == lines - 1));
+        }
+        for (int i = 0; i < hints.size(); i++) {
+            final PlumaMusicItem hint = hints.get(i);
+            final boolean artist = hint.kind == PlumaMusicItem.Kind.ARTIST;
+            final UItem row = PlumaMusicCells.ItemCell.Factory.of(hint, artist ? string(R.string.PlumaMusicArtist)
+                    : PlumaMusicUi.join(string(R.string.PlumaMusicSong), hint.subtitle), i == hints.size() - 1);
+            row.text = PlumaMusicUi.marked(hint.title, search.getTyped(), resourceProvider);
+            row.checked = !artist; // a song plays, it opens nothing
+            items.add(row);
+        }
+        if (hints.isEmpty()) {
+            items.add(UItem.asCustom(skeleton.of(lines == 0 ? PlumaMusicSkeleton.Look.SEARCH : PlumaMusicSkeleton.Look.ROWS)));
+        }
+    }
+
     // The albums of the tab of everything, the same object while they are the same.
     private PlumaMusicShelfCell.Content albumShelf;
 
@@ -410,6 +682,7 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
     }
 
     private void selectTab(int tab) {
+        PlumaMusicUi.tick();
         pills.select(tab);
         search.select(tab);
         listView.scrollToPosition(0);
@@ -417,6 +690,9 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
 
     @Override
     protected void onItemClick(UItem row, View view) {
+        if (section == Section.LIBRARY) {
+            return; // its cards take their own taps
+        }
         if (row.object instanceof TL_plumaMusic.TL_plumaMusicTrack) {
             search.remember();
             final PlumaMusicSearch.Found found = search.getFound();
@@ -426,12 +702,9 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
             search.remember();
             actions.onItemClick((PlumaMusicItem) row.object);
         } else if (row.id == LINE_RECENT || row.id == LINE_SUGGESTION) {
+            PlumaMusicUi.tick();
             header.setText(row.text.toString());
             search.submit(row.text.toString());
-        } else if (row.id == LINE_DOWNLOADED) {
-            presentFragment(new PlumaMusicDownloadsActivity());
-        } else if (section == Section.LIBRARY && row.id >= 1 && row.id <= PlumaMusicListActivity.Part.values().length) {
-            presentFragment(new PlumaMusicListActivity(PlumaMusicListActivity.Part.values()[row.id - 1]));
         }
     }
 
@@ -452,6 +725,7 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         super.onThemeColorsChanged();
         if (header != null) {
             header.updateColors();
+            bar.updateColors();
             pills.select(search.getTab());
         }
     }
@@ -463,21 +737,15 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         if (listView == null) {
             return true;
         }
-        if (PlumaMusicShelfCell.takesSwipe(pills, event, forward)) {
+        if (section != Section.SEARCH && leadsInside(forward != LocaleController.isRTL)) {
             return false;
         }
-        for (int i = 0; i < listView.getChildCount(); i++) {
-            final View child = listView.getChildAt(i);
-            if (child instanceof PlumaMusicShelfCell && ((PlumaMusicShelfCell) child).takesSwipe(event, forward)) {
-                return false;
-            }
-        }
-        return true;
+        return !isTakenInside(event, forward);
     }
 
     @Override
     public void onParentScrollToTop() {
-        listView.smoothScrollToPosition(0);
+        (section == Section.LIBRARY ? libraryView : listView).smoothScrollToPosition(0);
     }
 
     @Override

@@ -14,9 +14,9 @@ import android.graphics.drawable.Drawable;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 
 // The signs of the player's screen the app has only small: play and pause that turn into each
-// other, next, previous, and the endless queue. side is the size of the sign, in dp.
+// other, next, previous, and the endless queue; and those of the two pages of the section. side is the size of the sign, in dp.
 final class PlumaMusicGlyph extends Drawable {
-    enum Kind { PLAY, NEXT, PREVIOUS, ENDLESS, DOWNLOADED }
+    enum Kind { PLAY, NEXT, PREVIOUS, ENDLESS, DOWNLOADED, HOME, LIBRARY }
 
     private static final long MORPH_MS = 180;
 
@@ -33,10 +33,11 @@ final class PlumaMusicGlyph extends Drawable {
         this.kind = kind;
         this.side = side;
         paint.setColor(color);
-        if (kind == Kind.ENDLESS) {
+        if (kind == Kind.ENDLESS || kind == Kind.HOME || kind == Kind.LIBRARY) {
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dpf2(2));
+            paint.setStrokeWidth(dpf2(kind == Kind.ENDLESS ? 2 : 1.8f));
             paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
         } else if (kind != Kind.DOWNLOADED) {
             paint.setPathEffect(new CornerPathEffect(dpf2(side / 12f)));
         }
@@ -86,6 +87,27 @@ final class PlumaMusicGlyph extends Drawable {
                 path.close();
                 break;
             }
+            case HOME:
+                path.moveTo(x + s * 0.17f, y + s * 0.44f);
+                path.lineTo(x + s * 0.5f, y + s * 0.15f);
+                path.lineTo(x + s * 0.83f, y + s * 0.44f);
+                path.lineTo(x + s * 0.83f, y + s * 0.83f);
+                path.lineTo(x + s * 0.61f, y + s * 0.83f);
+                path.lineTo(x + s * 0.61f, y + s * 0.58f);
+                path.lineTo(x + s * 0.39f, y + s * 0.58f);
+                path.lineTo(x + s * 0.39f, y + s * 0.83f);
+                path.lineTo(x + s * 0.17f, y + s * 0.83f);
+                path.close();
+                break;
+            case LIBRARY:
+                // Records on a shelf, the last one leans on the others.
+                path.moveTo(x + s * 0.2f, y + s * 0.17f);
+                path.lineTo(x + s * 0.2f, y + s * 0.83f);
+                path.moveTo(x + s * 0.41f, y + s * 0.17f);
+                path.lineTo(x + s * 0.41f, y + s * 0.83f);
+                path.moveTo(x + s * 0.61f, y + s * 0.2f);
+                path.lineTo(x + s * 0.84f, y + s * 0.81f);
+                break;
             case PREVIOUS:
                 triangle(x + s * 0.08f, y + s * 0.16f, s * 0.42f, s * 0.68f, false);
                 triangle(x + s * 0.5f, y + s * 0.16f, s * 0.42f, s * 0.68f, false);

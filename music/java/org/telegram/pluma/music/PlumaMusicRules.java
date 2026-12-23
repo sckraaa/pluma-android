@@ -129,4 +129,32 @@ public final class PlumaMusicRules {
         final String title = typed == null ? "" : typed.toString().trim();
         return title.isEmpty() || title.codePointCount(0, title.length()) > MAX_PLAYLIST_TITLE ? null : title;
     }
+
+    // How much room music takes, in no more than three digits: megabytes to the tens of them, from
+    // a hundred on gigabytes.
+    public static String size(long bytes) {
+        final double mega = Math.max(0, bytes) / 1048576.0;
+        if (Math.round(mega) < 100) {
+            return digits(mega, 1) + " MB";
+        }
+        return digits(mega / 1024, 2) + " GB";
+    }
+
+    private static String digits(double value, int most) {
+        final int after = value >= 99.95 ? 0 : value >= 9.995 ? 1 : most;
+        final String text = String.format(java.util.Locale.US, "%." + after + "f", value);
+        return after == 0 ? text : text.replaceAll("\\.?0+$", "");
+    }
+
+    // Where a clip starts that takes over at this second of the song, or the song that takes over
+    // from its clip: at the same second, or at the beginning where there is no such second.
+    public static int takeOver(int second, int duration) {
+        return duration > 0 && second >= duration - 2 ? 0 : Math.max(0, second);
+    }
+
+    // Where a jump of some seconds leads, within the track; one over the end stops just before it.
+    public static long jump(long nowMs, int seconds, long durationMs) {
+        final long to = nowMs + seconds * 1000L;
+        return Math.max(0, durationMs > 0 ? Math.min(to, Math.max(0, durationMs - 1000)) : to);
+    }
 }

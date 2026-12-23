@@ -10,17 +10,23 @@ import android.graphics.drawable.Drawable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
+import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.BotWebViewVibrationEffect;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
 
 // The section's colours, texts and measures, from the app's theme: the accent is the theme's, the
@@ -30,6 +36,121 @@ final class PlumaMusicUi {
     static final int MARGIN = 16;
 
     private PlumaMusicUi() {
+    }
+
+    // --- What a finger feels ---
+
+    // A tap that does something.
+    static void tick() {
+        feel(BotWebViewVibrationEffect.IMPACT_LIGHT);
+    }
+
+    // Something large changes: a pane, a track, the clip.
+    static void thud() {
+        feel(BotWebViewVibrationEffect.IMPACT_MEDIUM);
+    }
+
+    static void done() {
+        feel(BotWebViewVibrationEffect.NOTIFICATION_SUCCESS);
+    }
+
+    static void wrong() {
+        feel(BotWebViewVibrationEffect.NOTIFICATION_ERROR);
+    }
+
+    private static void feel(BotWebViewVibrationEffect effect) {
+        try {
+            if (Settings.System.getInt(ApplicationLoader.applicationContext.getContentResolver(), Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) != 0) {
+                effect.vibrate();
+            }
+        } catch (Exception e) {
+            FileLog.e(e); // a device without a motor
+        }
+    }
+
+    // The rows of a list that has just got its content come up one after another. except is a row that
+    // was there before.
+    static void rise(androidx.recyclerview.widget.RecyclerView list, View except) {
+        list.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                list.getViewTreeObserver().removeOnPreDrawListener(this);
+                int order = 0;
+                for (int i = 0; i < list.getChildCount(); i++) {
+                    final View child = list.getChildAt(i);
+                    if (except != null && (child == except || child == except.getParent())) {
+                        continue;
+                    }
+                    child.animate().cancel();
+                    child.setAlpha(0);
+                    child.setTranslationY(dp(22));
+                    child.animate().alpha(1).translationY(0).setStartDelay(Math.min(order++, 12) * 26L).setDuration(420)
+                            .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).withEndAction(() -> child.animate().setStartDelay(0)).start();
+                }
+                return true;
+            }
+        });
+    }
+
+    // The part of a name that is typed already stands out.
+    static CharSequence marked(CharSequence name, String typed, Theme.ResourcesProvider resourcesProvider) {
+        final int at = typed.isEmpty() ? -1 : name.toString().toLowerCase().indexOf(typed.toLowerCase());
+        if (at < 0 || at + typed.length() > name.length()) {
+            return name;
+        }
+        final android.text.SpannableString text = new android.text.SpannableString(name);
+        text.setSpan(new android.text.style.ForegroundColorSpan(accent(resourcesProvider)), at, at + typed.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return text;
+    }
+
+    static View.OnClickListener felt(View.OnClickListener listener) {
+        return v -> {
+            tick();
+            listener.onClick(v);
+        };
+    }
+
+    // --- What an eye sees ---
+
+    // A text that gives way to another: the old one goes up, the new one comes from below.
+    static void change(TextView view, CharSequence text, boolean animated) {
+        if (TextUtils.equals(view.getText(), text) && view.getAlpha() == 1) {
+            view.setText(text); // the marks of a title are spans
+            return;
+        }
+        view.animate().cancel();
+        if (!animated || view.getWidth() == 0 || !view.isShown()) {
+            view.setText(text);
+            view.setAlpha(1);
+            view.setTranslationY(0);
+            return;
+        }
+        view.animate().alpha(0).translationY(-dp(6)).setDuration(110).setInterpolator(CubicBezierInterpolator.EASE_IN).withEndAction(() -> {
+            view.setText(text);
+            view.setTranslationY(dp(8));
+            view.animate().alpha(1).translationY(0).setDuration(220).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
+        }).start();
+    }
+
+    // An icon that becomes another one: it dips and springs back with the new sign.
+    static void change(ImageView view, int icon, int color, boolean animated) {
+        final Object now = view.getTag(R.id.object_tag);
+        if (now instanceof Integer && (Integer) now == icon) {
+            tint(view, color);
+            return;
+        }
+        view.setTag(R.id.object_tag, icon);
+        if (!animated || !view.isShown()) {
+            view.setImageResource(icon);
+            tint(view, color);
+            return;
+        }
+        view.animate().cancel();
+        view.animate().scaleX(0.6f).scaleY(0.6f).setDuration(90).setInterpolator(CubicBezierInterpolator.EASE_IN).withEndAction(() -> {
+            view.setImageResource(icon);
+            tint(view, color);
+            view.animate().scaleX(1).scaleY(1).setDuration(320).setInterpolator(new OvershootInterpolator(3.2f)).start();
+        }).start();
     }
 
     static int color(int key, Theme.ResourcesProvider resourcesProvider) {

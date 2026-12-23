@@ -29,6 +29,11 @@ final class PlumaMusicFile {
     boolean playWhenReady;
     boolean renewing;
 
+    // The clip of the track plays in the place of its sound (PlumaMusicClip): the message has the
+    // clip's document then, and sound keeps the other.
+    boolean watched;
+    private TLRPC.Document sound;
+
     private PlumaMusicFile(MessageObject message, TL_plumaMusic.TL_plumaMusicTrack track) {
         this.message = message;
         this.track = track;
@@ -69,10 +74,33 @@ final class PlumaMusicFile {
             given[message.currentAccount] = new HashMap<>();
         }
         given[message.currentAccount].put(track.id, document);
+        ready = true;
+        if (watched) {
+            sound = document;
+        } else {
+            put(document);
+        }
+    }
+
+    private void put(TLRPC.Document document) {
         message.messageOwner.media.document = document;
         message.attributeDuration = 0;
-        ready = true;
         message.checkMediaExistance();
+    }
+
+    // The clip takes the place of the sound; null brings the sound back.
+    void watch(TLRPC.Document clip) {
+        if (clip != null) {
+            if (!watched) {
+                sound = message.messageOwner.media.document;
+            }
+            watched = true;
+            put(clip);
+        } else if (watched) {
+            watched = false;
+            put(sound);
+            sound = null;
+        }
     }
 
     // Another user may sign in at the account's place: the files were given to this one.

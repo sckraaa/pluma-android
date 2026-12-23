@@ -27,6 +27,8 @@ public class PlumaMusicListActivity extends PlumaMusicScreen {
     private boolean loaded;
     private String error;
 
+    // What the page is a playlist of, null for a plain list.
+    private PlumaMusicItem playlist;
     private PlumaMusicCells.StateView state;
     private PlumaMusicCells.PlayButtons buttons;
     private View clearButton;
@@ -48,6 +50,33 @@ public class PlumaMusicListActivity extends PlumaMusicScreen {
                 break;
             default:
                 pages = PlumaMusicPages.history();
+                playlist = PlumaMusicItem.own(PlumaMusicItem.Kind.RECENT);
+        }
+    }
+
+    // The saved tracks as the playlist they are.
+    static PlumaMusicListActivity liked() {
+        final PlumaMusicListActivity page = new PlumaMusicListActivity(Part.TRACKS);
+        page.playlist = PlumaMusicItem.own(PlumaMusicItem.Kind.LIKED);
+        return page;
+    }
+
+    boolean isLiked() {
+        return part == Part.TRACKS;
+    }
+
+    static int icon(Part part) {
+        switch (part) {
+            case PLAYLISTS:
+                return R.drawable.msg_list;
+            case ARTISTS:
+                return R.drawable.msg_openprofile;
+            case ALBUMS:
+                return R.drawable.msg_media;
+            case TRACKS:
+                return R.drawable.files_music;
+            default:
+                return R.drawable.msg_recent;
         }
     }
 
@@ -62,7 +91,7 @@ public class PlumaMusicListActivity extends PlumaMusicScreen {
             case TRACKS:
                 return R.string.PlumaMusicTracks;
             default:
-                return R.string.PlumaMusicHistory;
+                return R.string.PlumaMusicHomeRecent;
         }
     }
 
@@ -80,6 +109,7 @@ public class PlumaMusicListActivity extends PlumaMusicScreen {
         error = null;
         pages.load(currentAccount, (items, failure) -> {
             error = failure;
+            final boolean arrived = items != null && !loaded;
             if (items != null) {
                 loaded = true;
                 if (first) {
@@ -99,7 +129,11 @@ public class PlumaMusicListActivity extends PlumaMusicScreen {
                 rows = PlumaMusicArtistActivity.pairs(shown);
             }
             updateHeader();
-            update(true);
+            if (arrived) {
+                arrive();
+            } else {
+                update(true);
+            }
         });
     }
 
@@ -113,17 +147,27 @@ public class PlumaMusicListActivity extends PlumaMusicScreen {
     @Override
     public View createView(Context context) {
         if (part == Part.HISTORY) {
-            clearButton = simpleActionBar.createMenu().addItem(HEADER_MORE, R.drawable.msg_delete);
-            clearButton.setContentDescription(string(R.string.PlumaMusicClearHistory));
+            clearButton = simpleActionBar.createMenu().addItem(HEADER_MORE, R.drawable.ic_ab_other);
+            clearButton.setContentDescription(string(R.string.AccDescrMoreOptions));
         }
         super.createView(context);
-        setHeaderTitle(string(title(part)));
+        if (playlist != null) {
+            head = new PlumaMusicCells.PageHead(context, resourceProvider, this::play);
+        }
+        setHeaderTitle(name());
         state = new PlumaMusicCells.StateView(context, resourceProvider);
-        buttons = new PlumaMusicCells.PlayButtons(context, resourceProvider, shuffle ->
-                PlumaMusicPlayer.getInstance().playAll(currentAccount, tracks, shuffle, string(title(part)), pages.follow(currentAccount)));
+        buttons = new PlumaMusicCells.PlayButtons(context, resourceProvider, this::play);
         updateHeader();
         listView.adapter.update(false);
         return fragmentView;
+    }
+
+    private CharSequence name() {
+        return playlist == null ? string(title(part)) : playlist.title;
+    }
+
+    private void play(boolean shuffle) {
+        PlumaMusicPlayer.getInstance().playAll(currentAccount, tracks, shuffle, name(), pages.follow(currentAccount));
     }
 
     private void updateHeader() {
@@ -134,6 +178,12 @@ public class PlumaMusicListActivity extends PlumaMusicScreen {
 
     @Override
     protected void onHeaderItem(int id) {
+        PlumaMusicUi.tick();
+        org.telegram.ui.Components.ItemOptions.makeOptions(this, clearButton)
+                .add(R.drawable.msg_delete, string(R.string.PlumaMusicClearHistory), true, this::clearHistory).show();
+    }
+
+    private void clearHistory() {
         final AlertDialog dialog = new AlertDialog.Builder(getContext(), resourceProvider)
                 .setTitle(string(R.string.PlumaMusicClearHistory))
                 .setMessage(string(R.string.PlumaMusicClearHistoryText))
@@ -155,6 +205,11 @@ public class PlumaMusicListActivity extends PlumaMusicScreen {
         if (state == null) {
             return;
         }
+        if (head != null) {
+            head.set(playlist, null, null, tracks.isEmpty() ? null : pages.getCount() > 0 ? PlumaMusicUi.tracks(pages.getCount())
+                    : part == Part.TRACKS ? string(R.string.PlumaMusicLikedText) : null, !tracks.isEmpty());
+            items.add(UItem.asCustom(head));
+        }
         if (part == Part.PLAYLISTS) {
             items.add(PlumaMusicCells.LineCell.Factory.of(NEW_PLAYLIST, R.drawable.msg_add, string(R.string.PlumaMusicNewPlaylist), true, false, shown.isEmpty()));
         }
@@ -165,13 +220,13 @@ public class PlumaMusicListActivity extends PlumaMusicScreen {
                     update(true);
                 })));
             } else if (!loaded) {
-                items.add(UItem.asCustom(state.loading()));
+                items.add(UItem.asCustom(skeleton.of(part == Part.ALBUMS ? PlumaMusicSkeleton.Look.GRID : PlumaMusicSkeleton.Look.ROWS)));
             } else {
                 items.add(UItem.asCustom(empty()));
             }
             return;
         }
-        if (part == Part.TRACKS) {
+        if (part == Part.TRACKS && head == null) {
             items.add(UItem.asCustom(buttons));
         }
         for (int i = 0; i < tracks.size(); i++) {
@@ -207,7 +262,7 @@ public class PlumaMusicListActivity extends PlumaMusicScreen {
     @Override
     protected void onItemClick(UItem row, View view) {
         if (row.object instanceof TL_plumaMusic.TL_plumaMusicTrack) {
-            actions.play(tracks, tracks.indexOf(row.object), string(title(part)), pages.follow(currentAccount));
+            actions.play(tracks, tracks.indexOf(row.object), name(), pages.follow(currentAccount));
         } else if (row.object instanceof PlumaMusicItem) {
             actions.onItemClick((PlumaMusicItem) row.object);
         } else if (row.id == NEW_PLAYLIST) {

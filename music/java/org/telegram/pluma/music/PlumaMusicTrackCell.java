@@ -163,9 +163,9 @@ final class PlumaMusicTrackCell extends FrameLayout implements NotificationCente
         final boolean current = PlumaMusicPlayer.isCurrent(track.id);
         final boolean waits = current && PlumaMusicPlayer.isWaiting();
         final CharSequence line = isGone() ? LocaleController.getString(R.string.PlumaMusicTrackUnavailable)
-                : waits ? LocaleController.getString(R.string.PlumaMusicPreparing) : second;
+                : second;
         // A small arrow says that the track is on the device.
-        subtitle.setText(PlumaMusicDownloads.getInstance(UserConfig.selectedAccount).stateOf(track.id) == PlumaMusicDownloads.State.DONE && !waits ? downloaded(line) : line);
+        subtitle.setText(PlumaMusicDownloads.getInstance(UserConfig.selectedAccount).stateOf(track.id) == PlumaMusicDownloads.State.DONE ? downloaded(line) : line);
         subtitle.setVisibility(line.length() == 0 ? GONE : VISIBLE);
         title.setTranslationY(line.length() == 0 ? dp(10) : 0);
         final int accent = PlumaMusicUi.accent(resourcesProvider);

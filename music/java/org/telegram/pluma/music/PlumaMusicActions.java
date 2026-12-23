@@ -57,6 +57,7 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
     }
 
     private ItemOptions options(View anchor) {
+        PlumaMusicUi.tick();
         return over == null ? ItemOptions.makeOptions(screen, anchor) : ItemOptions.makeOptions(over, screen.getResourceProvider(), anchor);
     }
 
@@ -76,7 +77,16 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
     }
 
     private BulletinFactory bulletins() {
-        return over == null ? BulletinFactory.of(screen) : BulletinFactory.global();
+        return notices != null ? BulletinFactory.of(notices, screen == null ? null : screen.getResourceProvider())
+                : over == null ? BulletinFactory.of(screen) : BulletinFactory.global();
+    }
+
+    // Where a sheet shows what was done: over itself, not under.
+    private android.widget.FrameLayout notices;
+
+    PlumaMusicActions noticesIn(android.widget.FrameLayout notices) {
+        this.notices = notices;
+        return this;
     }
 
     private boolean shows(PlumaMusicItem.Kind kind, long id) {
@@ -96,10 +106,50 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
     }
 
     private void done(int text) {
+        PlumaMusicUi.done();
         bulletins().createSimpleBulletin(R.raw.contact_check, string(text)).show();
     }
 
+    // What was done, and a way to where it is; page is null where the user is there already.
+    private void done(int text, Utilities.Callback0Return<BaseFragment> page) {
+        if (page == null) {
+            done(text);
+            return;
+        }
+        PlumaMusicUi.done();
+        notice(R.raw.contact_check, text, page);
+    }
+
+    private void notice(int icon, int text, Utilities.Callback0Return<BaseFragment> page) {
+        bulletins().createSimpleBulletin(icon, string(text), string(R.string.PlumaMusicGo), () -> open(page.run())).show();
+    }
+
+    private Utilities.Callback0Return<BaseFragment> liked() {
+        return screen instanceof PlumaMusicListActivity && ((PlumaMusicListActivity) screen).isLiked() ? null : PlumaMusicListActivity::liked;
+    }
+
+    private Utilities.Callback0Return<BaseFragment> downloads() {
+        return screen instanceof PlumaMusicDownloadsActivity ? null : PlumaMusicDownloadsActivity::new;
+    }
+
+    // A track the user waited for has come.
+    void downloaded() {
+        if (downloads() == null) {
+            done(R.string.PlumaMusicDownloaded);
+        } else {
+            notice(R.raw.contact_check, R.string.PlumaMusicDownloaded, downloads());
+        }
+    }
+
+    void removeDownload(List<TL_plumaMusic.TL_plumaMusicTrack> tracks, boolean tell) {
+        PlumaMusicDownloads.getInstance(account()).remove(tracks);
+        if (tell) {
+            done(R.string.PlumaMusicDownloadRemoved);
+        }
+    }
+
     private void failed(String error) {
+        PlumaMusicUi.wrong();
         bulletins().createErrorBulletin(PlumaMusicApi.message(error, R.string.PlumaMusicActionFailed)).show();
     }
 
@@ -107,7 +157,17 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
 
     @Override
     public void onItemClick(PlumaMusicItem item) {
+        PlumaMusicUi.tick();
         switch (item.kind) {
+            case LIKED:
+                open(PlumaMusicListActivity.liked());
+                break;
+            case RECENT:
+                open(new PlumaMusicListActivity(PlumaMusicListActivity.Part.HISTORY));
+                break;
+            case DOWNLOADS:
+                open(new PlumaMusicDownloadsActivity());
+                break;
             case ARTIST:
                 open(new PlumaMusicArtistActivity((TL_plumaMusic.TL_plumaMusicArtist) item.source));
                 break;
@@ -125,6 +185,7 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
     @Override
     public void onItemPlay(PlumaMusicItem item, boolean shuffle) {
         if (item.tracks != null && !item.tracks.isEmpty()) {
+            PlumaMusicUi.thud();
             PlumaMusicPlayer.getInstance().playAll(account(), item.tracks, shuffle, item.title, null);
         }
     }
@@ -148,6 +209,7 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
     // A tap on a track of a list: the one that plays is paused or goes on, another one starts the
     // list from it.
     void play(List<TL_plumaMusic.TL_plumaMusicTrack> tracks, int index, CharSequence from, PlumaMusicQueue.Loader more) {
+        PlumaMusicUi.tick();
         if (PlumaMusicPlayer.isCurrent(tracks.get(index).id)) {
             PlumaMusicPlayer.getInstance().toggle();
         } else {
@@ -231,6 +293,10 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
     }
 
     void itemMenu(PlumaMusicItem item, View anchor) {
+        if (item.kind == PlumaMusicItem.Kind.LIKED || item.kind == PlumaMusicItem.Kind.RECENT || item.kind == PlumaMusicItem.Kind.DOWNLOADS) {
+            onItemClick(item);
+            return;
+        }
         final ItemOptions options = options(anchor);
         switch (item.kind) {
             case TRACK:
@@ -286,7 +352,7 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
         final PlumaMusicDownloads downloads = PlumaMusicDownloads.getInstance(account());
         final PlumaMusicDownloads.State state = downloads.stateOf(tracks);
         if (state == PlumaMusicDownloads.State.DONE) {
-            options.add(R.drawable.msg_delete, string(R.string.PlumaMusicRemoveDownload), () -> downloads.remove(tracks));
+            options.add(R.drawable.msg_delete, string(R.string.PlumaMusicRemoveDownload), () -> removeDownload(tracks, true));
         } else if (state == PlumaMusicDownloads.State.LOADING) {
             options.add(R.drawable.msg_cancel, string(R.string.AccActionCancelDownload), () -> downloads.remove(tracks));
         } else if (!gone) {
@@ -296,7 +362,14 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
 
     void download(List<TL_plumaMusic.TL_plumaMusicTrack> tracks, PlumaMusicItem of) {
         PlumaMusicDownloads.getInstance(account()).download(tracks, of);
-        bulletins().createSimpleBulletin(R.raw.ic_download, string(R.string.PlumaMusicDownloading)).show();
+        if (over != null) {
+            return; // the button of the player shows it itself
+        }
+        if (downloads() == null) {
+            bulletins().createSimpleBulletin(R.raw.ic_download, string(R.string.PlumaMusicDownloading)).show();
+        } else {
+            notice(R.raw.ic_download, R.string.PlumaMusicDownloading, downloads());
+        }
     }
 
     // Playing next, the queue and adding to a playlist, for everything that has tracks: those of an
@@ -356,7 +429,13 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
     }
 
     void saveTrack(TL_plumaMusic.TL_plumaMusicTrack track, boolean save) {
-        library().saveTrack(track.id, save, saved(save));
+        library().saveTrack(track.id, save, error -> {
+            if (error != null) {
+                failed(error);
+            } else {
+                done(save ? R.string.PlumaMusicAddedToLiked : R.string.PlumaMusicRemovedFromLiked, save ? liked() : null);
+            }
+        });
     }
 
     void saveAlbum(long id, boolean save) {
@@ -368,6 +447,21 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
     }
 
     // --- Playlists ---
+
+    // A picture of the user's own for a playlist; null for the one that is drawn of its tracks.
+    void setCover(TL_plumaMusic.TL_plumaMusicPlaylist playlist, org.telegram.tgnet.TLRPC.InputFile picture) {
+        final TL_plumaMusic.TL_setPlaylistCover method = new TL_plumaMusic.TL_setPlaylistCover();
+        method.playlist = input(playlist);
+        method.file = picture;
+        PlumaMusicApi.send(account(), method, (changed, error) -> {
+            if (error != null) {
+                failed(error);
+            } else {
+                library().edited();
+                done(R.string.PlumaMusicCoverChanged);
+            }
+        });
+    }
 
     static TL_plumaMusic.TL_inputPlumaMusicPlaylist input(TL_plumaMusic.TL_plumaMusicPlaylist playlist) {
         final TL_plumaMusic.TL_inputPlumaMusicPlaylist input = new TL_plumaMusic.TL_inputPlumaMusicPlaylist();
@@ -400,7 +494,7 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
                 if (open) {
                     open(new PlumaMusicCollectionActivity(PlumaMusicItem.of(playlist)));
                 } else {
-                    done(R.string.PlumaMusicAddedToPlaylist);
+                    done(R.string.PlumaMusicAddedToPlaylist, pageOf(playlist));
                 }
             });
         });
@@ -438,9 +532,13 @@ final class PlumaMusicActions implements PlumaMusicShelfCell.Delegate {
             if (error != null) {
                 failed(error);
             } else if (success != 0) {
-                done(success);
+                done(success, shows(PlumaMusicItem.Kind.PLAYLIST, playlist.id) ? null : pageOf(playlist));
             }
         });
+    }
+
+    private static Utilities.Callback0Return<BaseFragment> pageOf(TL_plumaMusic.TL_plumaMusicPlaylist playlist) {
+        return () -> new PlumaMusicCollectionActivity(PlumaMusicItem.of(playlist));
     }
 
     void deletePlaylist(TL_plumaMusic.TL_plumaMusicPlaylist playlist, Runnable deleted) {

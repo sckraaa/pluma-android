@@ -25,9 +25,11 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 
@@ -129,6 +131,7 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         center.addObserver(this, NotificationCenter.fileLoadFailed);
         center.addObserver(this, NotificationCenter.fileLoadProgressChanged);
         AndroidUtilities.runOnUIThread(this::next);
+        AndroidUtilities.runOnUIThread(this::words, 5000);
     }
 
     private void stop() {
@@ -171,6 +174,15 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
         return entry == null ? 0 : entry.progress;
     }
 
+    // How far all of them are, from 0 to 1.
+    float progressOf(List<TL_plumaMusic.TL_plumaMusicTrack> tracks) {
+        float sum = 0;
+        for (TL_plumaMusic.TL_plumaMusicTrack track : tracks) {
+            sum += stateOf(track.id) == State.DONE ? 1 : progressOf(track.id);
+        }
+        return tracks.isEmpty() ? 0 : sum / tracks.size();
+    }
+
     // The state of several tracks as of one: all of them that can be are here, some are on their way,
     // or neither.
     State stateOf(List<TL_plumaMusic.TL_plumaMusicTrack> tracks) {
@@ -194,6 +206,73 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
 
     private File file(long track) {
         return new File(folder, track + ".m4a");
+    }
+
+    // --- The words of what is here ---
+
+    private File words(long track) {
+        return new File(folder, track + ".words");
+    }
+
+    // A few kilobytes, read when the user opens them.
+    TL_plumaMusic.TL_lyrics lyricsOf(long track) {
+        final File file = words(track);
+        if (stateOf(track) != State.DONE || !file.exists()) {
+            return null;
+        }
+        try {
+            final SerializedData data = new SerializedData(Files.readAllBytes(file.toPath()));
+            return TL_plumaMusic.TL_lyrics.TLdeserialize(data, data.readInt32(true), true);
+        } catch (Exception e) {
+            FileLog.e(e); // it is asked for again
+            return null;
+        }
+    }
+
+    void keepLyrics(long track, TL_plumaMusic.TL_lyrics lyrics) {
+        if (stateOf(track) != State.DONE) {
+            return;
+        }
+        final SerializedData data = new SerializedData();
+        lyrics.serializeToStream(data);
+        final byte[] bytes = data.toByteArray();
+        queue.postRunnable(() -> {
+            final File part = new File(folder, track + ".words.part");
+            try (FileOutputStream out = new FileOutputStream(part)) {
+                out.write(bytes);
+            } catch (IOException e) {
+                FileLog.e(e);
+                delete(part);
+                return;
+            }
+            if (!part.renameTo(words(track))) {
+                delete(part);
+            }
+        });
+    }
+
+    // One after another, what was downloaded before the words were kept too.
+    private final HashSet<Long> askedWords = new HashSet<>();
+
+    private void words() {
+        if (stopped) {
+            return;
+        }
+        for (Entry entry : entries.values()) {
+            final long track = entry.track.id;
+            if (entry.state == State.DONE && !askedWords.contains(track) && !words(track).exists()) {
+                askedWords.add(track);
+                final TL_plumaMusic.TL_getLyrics method = new TL_plumaMusic.TL_getLyrics();
+                method.track_id = track;
+                PlumaMusicApi.send(account, method, (lyrics, error) -> {
+                    if (lyrics != null) {
+                        keepLyrics(track, lyrics);
+                        words();
+                    } // else there is no network: the next start of the app, or the next download, goes on
+                });
+                return;
+            }
+        }
     }
 
     // The last downloaded first; those on their way before them.
@@ -306,6 +385,8 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
             if (entry != null) {
                 cancel(entry);
                 files.add(file(track.id));
+                files.add(words(track.id));
+                askedWords.remove(track.id);
             }
         }
         // A collection with nothing left of it is not one.
@@ -462,6 +543,7 @@ final class PlumaMusicDownloads implements NotificationCenter.NotificationCenter
                 write();
                 changed();
                 next();
+                words();
             });
         });
     }

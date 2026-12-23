@@ -12,6 +12,7 @@ import org.telegram.ui.Components.UniversalAdapter;
 
 import java.util.ArrayList;
 import java.util.List;
+import org.telegram.ui.Components.ImageUpdater;
 
 // The page of an album, a playlist, a mix or a chart: its picture and names, two buttons and its
 // tracks. A playlist of the user's is edited here; its tracks are moved by a handle after
@@ -59,7 +60,7 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
         final PlumaMusicDownloads.Collection kept = isWhole() ? downloads().collection(item) : null;
         if (kept != null) {
             tracks.addAll(downloads().tracksOf(kept));
-            loaded = !tracks.isEmpty();
+            loaded = arrived = !tracks.isEmpty();
         }
         load();
         return true;
@@ -68,6 +69,9 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
     @Override
     public void onFragmentDestroy() {
         downloads().removeListener(this);
+        if (updater != null) {
+            updater.clear();
+        }
         super.onFragmentDestroy();
     }
 
@@ -90,19 +94,29 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
         final boolean done = state == PlumaMusicDownloads.State.DONE, loading = state == PlumaMusicDownloads.State.LOADING;
         downloadButton.setVisibility(ordering || tracks.isEmpty() ? View.GONE : View.VISIBLE);
         final int color = PlumaMusicUi.text(resourceProvider);
-        downloadButton.setIcon(done ? new PlumaMusicGlyph(PlumaMusicGlyph.Kind.DOWNLOADED, 24, color)
-                : loading ? new org.telegram.ui.Components.CircularProgressDrawable(AndroidUtilities.dp(18), AndroidUtilities.dp(2), color)
-                : getContext().getResources().getDrawable(R.drawable.msg_download).mutate());
+        final boolean first = downloadSign == null;
+        if (first) {
+            downloadSign = new PlumaMusicDownloadSign(20, color);
+            downloadButton.setIcon(downloadSign);
+        }
+        downloadSign.setColor(color);
+        downloadSign.set(state, downloads().progressOf(tracks), !first && downloadState != null);
+        if (done && downloadState == PlumaMusicDownloads.State.LOADING) {
+            PlumaMusicUi.done();
+            actions.downloaded();
+        }
         downloadButton.setContentDescription(string(done ? R.string.PlumaMusicRemoveDownload : loading ? R.string.AccActionCancelDownload : R.string.PlumaMusicDownload));
         downloadState = state;
     }
 
     private PlumaMusicDownloads.State downloadState;
+    private PlumaMusicDownloadSign downloadSign;
 
     private void toggleDownload() {
+        PlumaMusicUi.tick();
         final PlumaMusicDownloads.State state = downloads().stateOf(tracks);
         if (state == PlumaMusicDownloads.State.DONE || state == PlumaMusicDownloads.State.LOADING) {
-            downloads().remove(tracks);
+            actions.removeDownload(tracks, state == PlumaMusicDownloads.State.DONE);
         } else {
             withAll(all -> actions.download(all, item));
         }
@@ -139,9 +153,13 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
     // Under an album stand the others of its artist.
     private PlumaMusicShelfCell.Content others;
 
+    // Some of them came without a picture, which the server finds after its answer.
+    private boolean bare;
+    private int completed;
+
     private void loadMore() {
         final TL_plumaMusic.TL_plumaMusicAlbum album = (TL_plumaMusic.TL_plumaMusicAlbum) item.source;
-        if (album.artist_id == 0 || others != null) {
+        if (album.artist_id == 0 || others != null && !bare) {
             return;
         }
         final TL_plumaMusic.TL_getArtist method = new TL_plumaMusic.TL_getArtist();
@@ -159,6 +177,17 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
             if (!more.isEmpty()) {
                 others = new PlumaMusicShelfCell.Content("others " + album.id, PlumaMusicShelfCell.Look.SQUARES, more);
                 update(true);
+                bare = false;
+                for (PlumaMusicItem one : more) {
+                    bare |= one.cover == null;
+                }
+                if (bare && completed < PlumaMusicCovers.PAGE_AFTER_MS.length) {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (!isFinishing()) {
+                            loadMore();
+                        }
+                    }, PlumaMusicCovers.PAGE_AFTER_MS[completed++]);
+                }
             }
         });
     }
@@ -205,9 +234,16 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
         });
     }
 
+    private boolean arrived;
+
     private void shown() {
         updateHeader();
-        update(true);
+        if (!arrived && loaded) {
+            arrived = true;
+            arrive();
+        } else {
+            update(true);
+        }
     }
 
     @Override
@@ -225,6 +261,8 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
 
     @Override
     public View createView(Context context) {
+        downloadSign = null;
+        downloadState = null;
         final SimpleActionBarMenu menu = simpleActionBar.createMenu();
         if (item.kind == PlumaMusicItem.Kind.ALBUM) {
             saveButton = menu.addItem(HEADER_SAVE, R.drawable.msg_input_like);
@@ -258,7 +296,7 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
             ((org.telegram.ui.ActionBar.ActionBarMenuItem) saveButton).setIcon(saved ? R.drawable.media_like_active : R.drawable.msg_input_like);
             saveButton.setContentDescription(string(saved ? R.string.PlumaMusicRemoveFromLibrary : R.string.PlumaMusicAddToLibrary));
         }
-        if (downloads().stateOf(tracks) != downloadState || (downloadButton.getVisibility() == View.VISIBLE) == (ordering || tracks.isEmpty())) {
+        if (downloads().stateOf(tracks) != downloadState || downloadState == PlumaMusicDownloads.State.LOADING || (downloadButton.getVisibility() == View.VISIBLE) == (ordering || tracks.isEmpty())) {
             updateDownload();
         }
         orderedButton.setVisibility(ordering ? View.VISIBLE : View.GONE);
@@ -288,6 +326,7 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
     }
 
     private void showMenu() {
+        PlumaMusicUi.tick();
         final org.telegram.ui.Components.ItemOptions options = org.telegram.ui.Components.ItemOptions.makeOptions(this, moreButton);
         final PlumaMusicPlayer player = PlumaMusicPlayer.getInstance();
         options.add(PlumaMusicActions.next(), string(R.string.PlumaMusicPlayNext), () -> withAll(all -> player.enqueue(currentAccount, all, false)));
@@ -300,6 +339,8 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
             final TL_plumaMusic.TL_plumaMusicPlaylist playlist = (TL_plumaMusic.TL_plumaMusicPlaylist) item.source;
             options.addGap();
             options.add(R.drawable.msg_edit, string(R.string.PlumaMusicEditPlaylist), () -> actions.editPlaylist(playlist));
+            options.add(R.drawable.msg_photos, string(R.string.PlumaMusicChooseCover), this::chooseCover);
+            options.addIf(playlist.own_cover, R.drawable.msg_reset, string(R.string.PlumaMusicAutomaticCover), () -> actions.setCover(playlist, null));
             options.addIf(tracks.size() > 1, R.drawable.list_reorder, string(R.string.PlumaMusicChangeOrder), this::startOrdering);
             options.add(R.drawable.msg_delete, string(R.string.PlumaMusicDeletePlaylist), true, () -> actions.deletePlaylist(playlist, () -> {
                 deleted = true;
@@ -310,6 +351,54 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
             options.add(R.drawable.msg_add, string(R.string.PlumaMusicNewPlaylist), () -> actions.createPlaylist(tracks, true));
         }
         options.show();
+    }
+
+    // --- The user's own picture ---
+
+    private ImageUpdater updater;
+
+    private void chooseCover() {
+        if (updater == null) {
+            updater = new ImageUpdater(false, ImageUpdater.FOR_TYPE_GROUP, false);
+            updater.parentFragment = this;
+            updater.setDelegate((photo, video, videoStart, videoPath, big, small, isVideo, emoji) -> AndroidUtilities.runOnUIThread(() -> {
+                if (photo != null && isOwn()) {
+                    actions.setCover((TL_plumaMusic.TL_plumaMusicPlaylist) item.source, photo);
+                }
+            }));
+        }
+        updater.openMenu(false, null, dialog -> {
+        }, 0);
+    }
+
+    @Override
+    public void onActivityResultFragment(int requestCode, int resultCode, android.content.Intent data) {
+        if (updater != null) {
+            updater.onActivityResult(requestCode, resultCode, data);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResultFragment(int requestCode, String[] permissions, int[] grantResults) {
+        if (updater != null) {
+            updater.onRequestPermissionsResultFragment(requestCode, permissions, grantResults);
+        }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (updater != null) {
+            updater.onResume();
+        }
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        if (updater != null) {
+            updater.onPause();
+        }
     }
 
     private void withAll(org.telegram.messenger.Utilities.Callback<List<TL_plumaMusic.TL_plumaMusicTrack>> done) {
@@ -401,7 +490,7 @@ public class PlumaMusicCollectionActivity extends PlumaMusicScreen implements Pl
                     update(true);
                 })));
             } else if (!loaded) {
-                items.add(UItem.asCustom(state.loading()));
+                items.add(UItem.asCustom(skeleton.of(PlumaMusicSkeleton.Look.ROWS)));
             } else {
                 items.add(UItem.asCustom(state.empty(R.drawable.music_empty, string(R.string.PlumaMusicEmpty),
                         isOwn() ? string(R.string.PlumaMusicEmptyPlaylistText) : null)));
