@@ -203,6 +203,21 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
 
     // --- What the player asks (ci/patch.py) ---
 
+    // The app's player gave up on what it was playing. A clip the device cannot decode gives its place
+    // back to the sound of the track, which goes on from the same second.
+    public static void failed(MessageObject message) {
+        final PlumaMusicFile file = PlumaMusicFile.of(message);
+        if (file == null || !file.watched || file != current()) {
+            return;
+        }
+        AndroidUtilities.runOnUIThread(() -> {
+            if (file.watched && file == current()) {
+                PlumaMusicClip.take(file, null);
+                BulletinFactory.global().createErrorBulletin(LocaleController.getString(R.string.PlumaMusicClipUnavailable)).show();
+            }
+        });
+    }
+
     public static boolean isTrack(MessageObject message) {
         return PlumaMusicFile.of(message) != null;
     }
@@ -485,6 +500,7 @@ public final class PlumaMusicPlayer implements NotificationCenter.NotificationCe
                     queue.load();
                 }
             }
+            AndroidUtilities.runOnUIThread(PlumaMusicNext::prepareCovers); // after the player has put its list in order
             reported = now;
             position = now.message.audioProgress > 0 ? (int) (now.message.audioProgress * now.message.getDuration()) : 0;
             report(true);

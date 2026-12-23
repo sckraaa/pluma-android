@@ -2,6 +2,8 @@ package org.telegram.pluma.music;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
+import android.app.Activity;
+import android.content.pm.ActivityInfo;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
@@ -43,6 +45,7 @@ import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.LaunchActivity;
 
+import java.lang.ref.WeakReference;
 import java.util.Collections;
 
 // The player of the section over the app's own engine (MediaController): the picture, the names, the
@@ -56,6 +59,17 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
     // The player for what plays now (ci/patch.py puts it in the place of the app's).
     public static BottomSheet create(Context context, Theme.ResourcesProvider resourcesProvider) {
         return PlumaMusicPlayer.current() == null ? new AudioPlayerAlert(context, resourcesProvider) : new PlumaMusicPlayerSheet(context, resourcesProvider);
+    }
+
+    // The one on the screen. A notification asks for the player also when it is there already.
+    private static WeakReference<PlumaMusicPlayerSheet> shownSheet;
+
+    public static void open(BaseFragment fragment) {
+        final PlumaMusicPlayerSheet now = shownSheet == null ? null : shownSheet.get();
+        if (now != null && now.isShowing() && !now.isDismissed() && AndroidUtilities.findActivity(now.getContext()) == fragment.getParentActivity()) {
+            return;
+        }
+        fragment.showDialog(create(fragment.getParentActivity(), null));
     }
 
     private static final int SIDE = 28;
@@ -123,6 +137,8 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         title = PlumaMusicUi.textView(context, 21, true, 1);
         title.setTextColor(ink);
         performer = PlumaMusicUi.textView(context, 18, false, 1);
+        PlumaMusicUi.glide(title, true);
+        PlumaMusicUi.glide(performer, true);
         performer.setTextColor(Theme.multAlpha(ink, 0.7f));
         performer.setOnClickListener(v -> openArtist());
         performer.setFocusable(false);
@@ -260,6 +276,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
     @Override
     public void show() {
         super.show();
+        shownSheet = new WeakReference<>(this);
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
             for (int event : EVENTS) {
                 NotificationCenter.getInstance(a).addObserver(this, event);
@@ -281,6 +298,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         PlumaMusicLibrary.getInstance(account).removeListener(this);
         PlumaMusicDownloads.getInstance(account).removeListener(this);
         forgetClip();
+        turnScreen(false);
         stage.close();
         root.colours.onDetachedFromWindow();
     }
@@ -430,6 +448,12 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             if (clip == null) {
                 clipSwitch.set(false, false, true);
                 PlumaMusicUi.wrong();
+                if (PlumaMusicRules.TRACK_UNAVAILABLE.equals(error)) { // there is none after all
+                    track.has_clip = false;
+                    showSwitch(false, true);
+                    BulletinFactory.of(notices, null).createErrorBulletin(LocaleController.getString(R.string.PlumaMusicNoClip)).show();
+                    return;
+                }
                 BulletinFactory.of(notices, null).createErrorBulletin(PlumaMusicRules.PREPARING.equals(error) || PlumaMusicRules.floodWait(error) > 0
                         ? PlumaMusicApi.message(error, R.string.PlumaMusicClipUnavailable) : LocaleController.getString(R.string.PlumaMusicClipUnavailable)).show();
                 return;
@@ -452,7 +476,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
         }
     }
 
-    // The clip grows out of its place to the whole screen, turning with it, and back.
+    // The clip grows out of its place to the whole screen, and back.
     private void setFull(boolean shown) {
         if (fullShown == shown) {
             return;
@@ -482,6 +506,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             clipControls.show(false);
         }
         bars(!shown);
+        turnScreen(shown);
         if (fullAnimator != null) {
             fullAnimator.cancel();
         }
@@ -516,6 +541,24 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             }
         });
         fullAnimator.start();
+    }
+
+    // A wide clip lies across the screen as the system itself does: with its bars, its gestures and
+    // its volume. What the app had asked for comes back with the player.
+    private Integer orientation;
+
+    private void turnScreen(boolean across) {
+        final Activity activity = AndroidUtilities.findActivity(getContext());
+        if (activity == null) {
+            return;
+        }
+        if (across && orientation == null && stage.aspect() > 1 && !AndroidUtilities.isTablet()) {
+            orientation = activity.getRequestedOrientation();
+            activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        } else if (!across && orientation != null) {
+            activity.setRequestedOrientation(orientation);
+            orientation = null;
+        }
     }
 
     private void bars(boolean shown) {
@@ -656,7 +699,7 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
     }
 
     private void share() {
-        PlumaMusicShare.open(getContext(), null, PlumaMusicItem.of(track), resourcesProvider);
+        PlumaMusicShare.open(getContext(), null, () -> BulletinFactory.of(notices, null), PlumaMusicItem.of(track), resourcesProvider);
     }
 
     // --- The panes ---
@@ -794,16 +837,10 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             if (black != null) {
                 final int w = container.getMeasuredWidth(), h = container.getMeasuredHeight();
                 black.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
-                final boolean turned = turned(w, h);
-                clipControls.measure(MeasureSpec.makeMeasureSpec(turned ? h : w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(turned ? w : h, MeasureSpec.EXACTLY));
+                clipControls.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
             }
             names.measure(MeasureSpec.makeMeasureSpec(width - dp(SIDE * 2 + 92), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(60), MeasureSpec.EXACTLY));
             paneHolder.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(Math.max(0, controlsTop(height) - paneTop()), MeasureSpec.EXACTLY));
-        }
-
-        // A wide clip lies across a tall screen.
-        private boolean turned(int width, int height) {
-            return width < height && stage.aspect() > 1;
         }
 
         private int insets() {
@@ -864,30 +901,25 @@ public final class PlumaMusicPlayerSheet extends BottomSheet implements Notifica
             final float largeX = (width - side) / 2f, largeY = coverTop() + Math.max(0, (free - side) / 2f);
             final float smallX = rtl ? width - dp(SIDE) - small : dp(SIDE), smallY = dp(60);
             final float shown = AndroidUtilities.lerp(side * coverScale, small, compact);
-            float scale0 = shown / side, turn = 0;
+            float scale0 = shown / side;
             float x0 = AndroidUtilities.lerp(largeX + side / 2f, smallX + small / 2, compact);
             float y0 = AndroidUtilities.lerp(largeY + side / 2f, smallY + small / 2, compact);
             float corners = AndroidUtilities.lerp(1, side / small * 8 / 12, compact);
             if (full > 0 && black != null) {
                 final int w = black.getWidth(), h = black.getHeight();
-                final boolean turned = turned(w, h);
-                final float across = turned ? h : w, down = turned ? w : h;
                 final float middleX = black.getLeft() + w / 2f, middleY = black.getTop() + h / 2f;
                 x0 = AndroidUtilities.lerp(x0, middleX, full);
                 y0 = AndroidUtilities.lerp(y0, middleY, full);
-                scale0 = AndroidUtilities.lerp(scale0, Math.min(across / side, down / (side / stage.aspect())), full);
-                turn = turned ? 90 * full : 0;
+                scale0 = AndroidUtilities.lerp(scale0, Math.min(w / (float) side, h / (side / stage.aspect())), full);
                 corners *= 1 - full;
                 black.setAlpha(Math.min(1, full * 1.4f));
                 clipControls.setTranslationX(middleX - clipControls.getMeasuredWidth() / 2f);
                 clipControls.setTranslationY(middleY - clipControls.getMeasuredHeight() / 2f);
-                clipControls.setRotation(turned ? 90 : 0);
             }
             stage.setPivotX(side / 2f);
             stage.setPivotY(side / 2f);
             stage.setScaleX(scale0);
             stage.setScaleY(scale0);
-            stage.setRotation(turn);
             stage.setTranslationX(x0 - side / 2f);
             stage.setTranslationY(y0 - side / 2f);
             stage.setCornerScale(corners);

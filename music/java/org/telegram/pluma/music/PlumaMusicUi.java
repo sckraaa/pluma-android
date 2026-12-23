@@ -115,7 +115,9 @@ final class PlumaMusicUi {
     // A text that gives way to another: the old one goes up, the new one comes from below.
     static void change(TextView view, CharSequence text, boolean animated) {
         if (TextUtils.equals(view.getText(), text) && view.getAlpha() == 1) {
-            view.setText(text); // the marks of a title are spans
+            if (view.getEllipsize() != TextUtils.TruncateAt.MARQUEE) { // it would begin its way anew
+                view.setText(text); // the marks of a title are spans
+            }
             return;
         }
         view.animate().cancel();
@@ -201,6 +203,18 @@ final class PlumaMusicUi {
             view.setMaxLines(lines);
         }
         return view;
+    }
+
+    // A name longer than its line goes by, from its beginning to its end and on, for as long as on.
+    static void glide(TextView view, boolean on) {
+        if (view.isSelected() == on && on == (view.getEllipsize() == TextUtils.TruncateAt.MARQUEE)) {
+            return;
+        }
+        view.setHorizontalFadingEdgeEnabled(on);
+        view.setFadingEdgeLength(dp(16));
+        view.setMarqueeRepeatLimit(-1);
+        view.setEllipsize(on ? TextUtils.TruncateAt.MARQUEE : TextUtils.TruncateAt.END);
+        view.setSelected(on); // a TextView moves its text while it is selected
     }
 
     // A row of a list is as wide as the list.

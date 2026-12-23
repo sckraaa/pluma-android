@@ -169,6 +169,7 @@ final class PlumaMusicTrackCell extends FrameLayout implements NotificationCente
         subtitle.setVisibility(line.length() == 0 ? GONE : VISIBLE);
         title.setTranslationY(line.length() == 0 ? dp(10) : 0);
         final int accent = PlumaMusicUi.accent(resourcesProvider);
+        PlumaMusicUi.glide(title, current);
         title.setTextColor(current ? accent : PlumaMusicUi.text(resourcesProvider));
         subtitle.setTextColor(PlumaMusicUi.gray(resourcesProvider));
         number.setTextColor(look == Look.CHART ? PlumaMusicUi.text(resourcesProvider) : PlumaMusicUi.gray(resourcesProvider));

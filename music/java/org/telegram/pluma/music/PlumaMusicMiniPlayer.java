@@ -4,8 +4,13 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.Outline;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -27,7 +32,8 @@ import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 
 // The bar of the player at the bottom of the section's screens, over the tabs: the picture, the
-// names, pause and next. It shows any music the app plays, as the strip at the top of the other
+// names, pause and next; a finger turns it over, to the left for the next track and to the right
+// for the one before. It shows any music the app plays, as the strip at the top of the other
 // screens does; that strip stays in the section for calls and voice messages
 // (PlumaMusicScreen.createPlayer).
 @SuppressLint("ViewConstructor")
@@ -43,7 +49,7 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
 
     private final Theme.ResourcesProvider resourcesProvider;
     private final Runnable onShown;
-    private final FrameLayout bar;
+    private final FrameLayout bar, content;
     private final PlumaMusicCoverView cover;
     private final TextView title, performer;
     private final ImageView play, next;
@@ -63,7 +69,15 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
                 .setRadius(dp(HEIGHT / 2f))
                 .setPadding(dp(SHADOW)));
 
+        slop = ViewConfiguration.get(context).getScaledTouchSlop();
         bar = new FrameLayout(context);
+        bar.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), view.getHeight() / 2f);
+            }
+        });
+        bar.setClipToOutline(true);
         bar.setOnClickListener(PlumaMusicUi.felt(v -> {
             if (message == null) {
                 resume();
@@ -72,19 +86,22 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
             }
         }));
         addView(bar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, HEIGHT));
+        content = new FrameLayout(context);
+        bar.addView(content, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
         cover = new PlumaMusicCoverView(context, resourcesProvider);
         cover.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        bar.addView(cover, PlumaMusicUi.at(COVER, COVER, false, Gravity.CENTER_VERTICAL, 14, 0, 0, 0));
+        content.addView(cover, PlumaMusicUi.at(COVER, COVER, false, Gravity.CENTER_VERTICAL, 14, 0, 0, 0));
 
         final LinearLayout names = new LinearLayout(context);
         names.setOrientation(LinearLayout.VERTICAL);
         names.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         title = PlumaMusicUi.textView(context, 15, true, 1);
         performer = PlumaMusicUi.textView(context, 13, false, 1);
+        PlumaMusicUi.glide(title, true);
         names.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         names.addView(performer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
-        bar.addView(names, PlumaMusicUi.at(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, false, Gravity.CENTER_VERTICAL, 60, 0, 108, 0));
+        content.addView(names, PlumaMusicUi.at(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, false, Gravity.CENTER_VERTICAL, 60, 0, 108, 0));
 
         playGlyph = new PlumaMusicGlyph(PlumaMusicGlyph.Kind.PLAY, 24, 0);
         nextGlyph = new PlumaMusicGlyph(PlumaMusicGlyph.Kind.NEXT, 28, 0);
@@ -135,6 +152,108 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
         next.setBackground(Theme.createSelectorDrawable(press, Theme.RIPPLE_MASK_CIRCLE_AUTO));
     }
 
+    // --- The finger ---
+
+    private final int slop;
+    private float downX;
+    private boolean mayMove, moving, turning;
+    private VelocityTracker velocity;
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                // The pages and the tabs of the app do not take a finger that began here.
+                getParent().requestDisallowInterceptTouchEvent(true);
+                downX = event.getX();
+                moving = false;
+                mayMove = message != null && !turning;
+                forget();
+                velocity = VelocityTracker.obtain();
+                velocity.addMovement(event);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (velocity != null) {
+                    velocity.addMovement(event);
+                }
+                if (mayMove && !moving && Math.abs(event.getX() - downX) > slop) {
+                    moving = true;
+                    downX = event.getX();
+                    content.animate().cancel();
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                forget();
+                break;
+        }
+        return moving;
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (!moving) {
+            return super.onTouchEvent(event);
+        }
+        if (velocity != null) {
+            velocity.addMovement(event);
+        }
+        if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+            move(event.getX() - downX);
+        } else if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+            moving = false;
+            float speed = 0;
+            if (velocity != null) {
+                velocity.computeCurrentVelocity(1000);
+                speed = velocity.getXVelocity();
+            }
+            forget();
+            final float moved = content.getTranslationX();
+            final boolean fast = Math.abs(speed) > dp(500) && speed > 0 == moved > 0;
+            if (event.getActionMasked() == MotionEvent.ACTION_UP && moved != 0 && message != null && (fast || Math.abs(moved) > bar.getWidth() * 0.25f)) {
+                turn(moved < 0);
+            } else {
+                content.animate().translationX(0).alpha(1).setDuration(320).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).withEndAction(null).start();
+            }
+        }
+        return true;
+    }
+
+    private void forget() {
+        if (velocity != null) {
+            velocity.recycle();
+            velocity = null;
+        }
+    }
+
+    private void move(float x) {
+        content.setTranslationX(x);
+        content.setAlpha(Math.max(0, 1 - Math.abs(x) / Math.max(1, bar.getWidth()) * 1.6f));
+    }
+
+    // The names leave the way the finger went, and those of the other track come after them.
+    private void turn(boolean forward) {
+        PlumaMusicUi.thud();
+        turning = true;
+        final float way = bar.getWidth() * (forward ? -0.6f : 0.6f);
+        content.animate().translationX(way).alpha(0).setDuration(130).setInterpolator(CubicBezierInterpolator.EASE_OUT).withEndAction(() -> {
+            final MediaController controller = MediaController.getInstance();
+            if (forward) {
+                controller.playNextMessage();
+            } else {
+                if (message != null) {
+                    message.audioProgressSec = 0; // past its first seconds the player would only begin it again
+                }
+                controller.playPreviousMessage();
+            }
+            update(false);
+            turning = false;
+            content.setTranslationX(-way);
+            content.animate().translationX(0).alpha(1).setDuration(380).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).withEndAction(null).start();
+        }).start();
+    }
+
     // Whether the bar is for what plays: music, not a voice or a video message.
     static boolean isFor(MessageObject playing) {
         return playing != null && playing.getId() != 0 && playing.isMusic();
@@ -146,7 +265,7 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
             resume();
             return;
         }
-        if ( controller.isDownloadingCurrentMessage()) {
+        if (controller.isDownloadingCurrentMessage()) {
             return;
         }
         if (controller.isMessagePaused()) {
@@ -280,6 +399,6 @@ final class PlumaMusicMiniPlayer extends FrameLayout implements NotificationCent
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        update(true);
+        update(!turning);
     }
 }
