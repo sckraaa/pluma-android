@@ -321,6 +321,50 @@ final class PlumaMusicCells {
         }
     }
 
+    // --- A few words under a group of rows ---
+
+    static final class NoteFactory extends UItem.UItemFactory<TextView> {
+        static {
+            setup(new NoteFactory());
+        }
+
+        @Override
+        public TextView createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
+            final TextView view = PlumaMusicUi.textView(context, 14, false, 8);
+            view.setTextColor(PlumaMusicUi.gray(resourcesProvider));
+            view.setLineSpacing(dp(2), 1);
+            view.setPadding(dp(PlumaMusicUi.MARGIN), dp(6), dp(PlumaMusicUi.MARGIN), dp(10));
+            return PlumaMusicUi.row(view);
+        }
+
+        @Override
+        public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+            ((TextView) view).setText(item.text);
+        }
+
+        @Override
+        public boolean isClickable() {
+            return false;
+        }
+
+        static UItem of(int id, CharSequence text) {
+            final UItem item = UItem.ofFactory(NoteFactory.class);
+            item.id = id;
+            item.text = text;
+            return item;
+        }
+
+        @Override
+        public boolean equals(UItem a, UItem b) {
+            return a.id == b.id;
+        }
+
+        @Override
+        public boolean contentsEquals(UItem a, UItem b) {
+            return TextUtils.equals(a.text, b.text);
+        }
+    }
+
     // --- Two cards of a grid, or three smaller ones ---
 
     static final class GridRow extends LinearLayout {

@@ -148,7 +148,7 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
     // --- The search ---
 
     private PlumaMusicSearch search;
-    private static final int LINE_RECENT = 100, LINE_SUGGESTION = 101;
+    private static final int LINE_RECENT = 100, LINE_SUGGESTION = 101, LINE_TRANSFER = 102;
     // Of each kind on the tab of everything.
     private static final int FEW_ARTISTS = 3, FEW_TRACKS = 6;
 
@@ -553,6 +553,7 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
         items.add(PlumaMusicCells.PartsRow.Factory.of(openPart, PlumaMusicListActivity.Part.PLAYLISTS, PlumaMusicListActivity.Part.ARTISTS));
         items.add(PlumaMusicCells.PartsRow.Factory.of(openPart, PlumaMusicListActivity.Part.ALBUMS, PlumaMusicListActivity.Part.TRACKS));
         items.add(PlumaMusicCells.TrioFactory.of(own, actions));
+        items.add(PlumaMusicCells.LineCell.Factory.of(LINE_TRANSFER, R.drawable.msg_download, string(R.string.PlumaMusicTransferFrom), false, true, true));
         if (savedRows != null && !savedRows.isEmpty()) {
             items.add(PlumaMusicCells.HeaderCell.Factory.of(string(R.string.PlumaMusicRecentlyAdded), null));
             for (PlumaMusicItem[] row : savedRows) {
@@ -693,6 +694,10 @@ public class PlumaMusicActivity extends PlumaMusicScreen implements MainTabsActi
     @Override
     protected void onItemClick(UItem row, View view) {
         if (section == Section.LIBRARY) {
+            if (row.id == LINE_TRANSFER) {
+                PlumaMusicUi.tick();
+                presentFragment(new PlumaMusicTransferActivity());
+            }
             return; // its cards take their own taps
         }
         if (row.object instanceof TL_plumaMusic.TL_plumaMusicTrack) {

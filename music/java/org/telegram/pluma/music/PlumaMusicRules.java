@@ -8,6 +8,9 @@ public final class PlumaMusicRules {
     public static final String TRACK_UNAVAILABLE = "MUSIC_TRACK_UNAVAILABLE";
     public static final String TRACK_INVALID = "MUSIC_TRACK_INVALID";
     public static final String UNAVAILABLE = "MUSIC_UNAVAILABLE";
+    public static final String LINK_INVALID = "MUSIC_LINK_INVALID";
+    public static final String FILE_INVALID = "MUSIC_FILE_INVALID";
+    public static final String TRANSFERS_TOO_MUCH = "MUSIC_TRANSFERS_TOO_MUCH";
     private static final String FLOOD_WAIT = "FLOOD_WAIT_";
 
     // The server holds a request for the file for up to 8 seconds before it says PREPARING, so the

@@ -1878,4 +1878,136 @@ public final class TL_plumaMusic {
             }
         }
     }
+
+    // --- The lists of other services (music 3) ---
+
+    // A list on its way from another service: its tracks go into playlist, or among the liked ones.
+    public static class TL_plumaMusicTransfer extends TLObject {
+        public static final int constructor = 0x01ca62e2;
+
+        public int flags;
+        public boolean done;
+        public boolean favorites;
+        public long id;
+        public String title;
+        public int listed;
+        public int total;
+        public int moved;
+        public int missing;
+        public TL_plumaMusicPlaylist playlist;
+
+        public static TL_plumaMusicTransfer TLdeserialize(InputSerializedData stream, int constructor, boolean exception) {
+            final TL_plumaMusicTransfer result = constructor != TL_plumaMusicTransfer.constructor ? null : new TL_plumaMusicTransfer();
+            return TLdeserialize(TL_plumaMusicTransfer.class, result, stream, constructor, exception);
+        }
+
+        @Override
+        public void readParams(InputSerializedData stream, boolean exception) {
+            flags = stream.readInt32(exception);
+            done = hasFlag(flags, FLAG_0);
+            favorites = hasFlag(flags, FLAG_1);
+            id = stream.readInt64(exception);
+            title = stream.readString(exception);
+            listed = stream.readInt32(exception);
+            total = stream.readInt32(exception);
+            moved = stream.readInt32(exception);
+            missing = stream.readInt32(exception);
+            if (hasFlag(flags, FLAG_2)) {
+                playlist = TL_plumaMusicPlaylist.TLdeserialize(stream, stream.readInt32(exception), exception);
+            }
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            flags = setFlag(flags, FLAG_0, done);
+            flags = setFlag(flags, FLAG_1, favorites);
+            flags = setFlag(flags, FLAG_2, playlist != null);
+            stream.writeInt32(flags);
+            stream.writeInt64(id);
+            stream.writeString(title);
+            stream.writeInt32(listed);
+            stream.writeInt32(total);
+            stream.writeInt32(moved);
+            stream.writeInt32(missing);
+            if (hasFlag(flags, FLAG_2)) {
+                playlist.serializeToStream(stream);
+            }
+        }
+    }
+
+    public static class TL_startTransfer extends TLMethod<Vector<TL_plumaMusicTransfer>> {
+        public static final int constructor = 0xa4d125d9;
+
+        public int flags;
+        public String link;
+        public TLRPC.InputFile file;
+
+        @Override
+        public Vector<TL_plumaMusicTransfer> deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return Vector.TLDeserialize(stream, constructor, exception, TL_plumaMusicTransfer::TLdeserialize);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            flags = setFlag(flags, FLAG_0, link != null);
+            flags = setFlag(flags, FLAG_1, file != null);
+            stream.writeInt32(flags);
+            if (hasFlag(flags, FLAG_0)) {
+                stream.writeString(link);
+            }
+            if (hasFlag(flags, FLAG_1)) {
+                file.serializeToStream(stream);
+            }
+        }
+    }
+
+    public static class TL_getTransfers extends TLMethod<Vector<TL_plumaMusicTransfer>> {
+        public static final int constructor = 0x7f4a4f52;
+
+        @Override
+        public Vector<TL_plumaMusicTransfer> deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return Vector.TLDeserialize(stream, constructor, exception, TL_plumaMusicTransfer::TLdeserialize);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+        }
+    }
+
+    public static class TL_getTransferMissing extends TLMethod<Vector.Strings> {
+        public static final int constructor = 0x6a75482f;
+
+        public long id;
+
+        @Override
+        public Vector.Strings deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return Vector.TLDeserializeString(stream, constructor, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            stream.writeInt64(id);
+        }
+    }
+
+    public static class TL_deleteTransfer extends TLMethod<TLRPC.Bool> {
+        public static final int constructor = 0x41b518bf;
+
+        public long id;
+
+        @Override
+        public TLRPC.Bool deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return TLRPC.Bool.TLdeserialize(stream, constructor, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            stream.writeInt64(id);
+        }
+    }
 }
