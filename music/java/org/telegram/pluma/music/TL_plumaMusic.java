@@ -2010,4 +2010,116 @@ public final class TL_plumaMusic {
             stream.writeInt64(id);
         }
     }
+
+    // --- capability music 4 ---
+
+    // A sign-in to another service: begun, then its library is read, then its lists are transfers.
+    public static class TL_plumaMusicSignIn extends TLObject {
+        public static final int constructor = 0xd0e36a2c;
+
+        public int flags;
+        public boolean reading;
+        public boolean done;
+        public String error;
+        public String id;
+        public String service;
+
+        public static TL_plumaMusicSignIn TLdeserialize(InputSerializedData stream, int constructor, boolean exception) {
+            final TL_plumaMusicSignIn result = constructor != TL_plumaMusicSignIn.constructor ? null : new TL_plumaMusicSignIn();
+            return TLdeserialize(TL_plumaMusicSignIn.class, result, stream, constructor, exception);
+        }
+
+        @Override
+        public void readParams(InputSerializedData stream, boolean exception) {
+            flags = stream.readInt32(exception);
+            reading = hasFlag(flags, FLAG_0);
+            done = hasFlag(flags, FLAG_1);
+            if (hasFlag(flags, FLAG_2)) {
+                error = stream.readString(exception);
+            }
+            id = stream.readString(exception);
+            service = stream.readString(exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            flags = setFlag(flags, FLAG_0, reading);
+            flags = setFlag(flags, FLAG_1, done);
+            flags = setFlag(flags, FLAG_2, error != null);
+            stream.writeInt32(flags);
+            if (hasFlag(flags, FLAG_2)) {
+                stream.writeString(error);
+            }
+            stream.writeString(id);
+            stream.writeString(service);
+        }
+    }
+
+    public static class TL_getSignInServices extends TLMethod<Vector.Strings> {
+        public static final int constructor = 0x21ebe488;
+
+        @Override
+        public Vector.Strings deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return Vector.TLDeserializeString(stream, constructor, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+        }
+    }
+
+    public static class TL_startSignIn extends TLMethod<TL_plumaMusicSignIn> {
+        public static final int constructor = 0x8ab540c5;
+
+        public String service;
+
+        @Override
+        public TL_plumaMusicSignIn deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return TL_plumaMusicSignIn.TLdeserialize(stream, constructor, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            stream.writeString(service);
+        }
+    }
+
+    public static class TL_finishSignIn extends TLMethod<TL_plumaMusicSignIn> {
+        public static final int constructor = 0xdfe0c178;
+
+        public String id;
+        public String ticket;
+
+        @Override
+        public TL_plumaMusicSignIn deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return TL_plumaMusicSignIn.TLdeserialize(stream, constructor, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            stream.writeString(id);
+            stream.writeString(ticket);
+        }
+    }
+
+    public static class TL_getSignIn extends TLMethod<TL_plumaMusicSignIn> {
+        public static final int constructor = 0x4b48c823;
+
+        public String id;
+
+        @Override
+        public TL_plumaMusicSignIn deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return TL_plumaMusicSignIn.TLdeserialize(stream, constructor, exception);
+        }
+
+        @Override
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            stream.writeString(id);
+        }
+    }
 }
