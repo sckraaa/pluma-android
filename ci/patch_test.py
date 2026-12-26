@@ -1605,9 +1605,12 @@ class RoundVideoTest(unittest.TestCase):
     """The chat on top takes a round video's texture only for its own message."""
 
     def tree(self, root, old=None):
-        rel, upstream, _ = patch.ROUND_VIDEO_EDITS[0]
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text("class X {\n" + (old or upstream) + "        x();\n}\n", encoding="utf-8")
+        files = {}
+        for i, (rel, upstream, _) in enumerate(patch.ROUND_VIDEO_EDITS):
+            files.setdefault(rel, []).append(old if old and i == 0 else upstream)
+        for rel, parts in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("class X {\n" + "        x();\n".join(parts) + "        x();\n}\n", encoding="utf-8")
         return patch.Tree(root)
 
     def test_patch_and_check(self):
@@ -1621,6 +1624,12 @@ class RoundVideoTest(unittest.TestCase):
             text = tree.read(rel)
             self.assertIn("&& (messageObject.getDialogId() == dialog_id || mergeDialogId != 0 "
                           "&& messageObject.getDialogId() == mergeDialogId)) {\n", text)
+            # No limit of a minute, in the recorder nor in the chat's timer; the
+            # ring counts minutes.
+            self.assertIn("DEFAULT_MAXIMUM_DURATION_MS = 6_000_000L;", tree.read(patch.ROUND_VIDEO_SESSION))
+            self.assertNotIn("59_000)", tree.read(patch.CHAT_ENTER_VIEW))
+            self.assertNotIn(">= 59500", tree.read(patch.CHAT_ENTER_VIEW))
+            self.assertEqual(tree.read(patch.INSTANT_CAMERA_VIEW).count("% 60_000L / 60_000f"), 3)
             # A second run finds no upstream text.
             with self.assertRaises(patch.PatchError):
                 patch.round_video(tree)
