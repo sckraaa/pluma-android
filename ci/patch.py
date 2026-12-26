@@ -7673,6 +7673,9 @@ def verify(tree, c):
 # 3279-3355). The chat takes the texture only for a message of its own, the
 # rule its onAttachedToWindow already follows (18124), with the history of a
 # migrated group (mergeDialogId) as its own.
+ROUND_VIDEO_SESSION = "TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoSession.java"
+INSTANT_CAMERA_VIEW = "TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView2.java"
+CHAT_ENTER_VIEW = "TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java"
 ROUND_VIDEO_EDITS = (
     (CHAT_ACTIVITY,
      "            if ((messageObject.isRoundVideo() || messageObject.isVideo()) && fragmentView != null && fragmentView.getParent() != null) {\n"
@@ -7682,6 +7685,28 @@ ROUND_VIDEO_EDITS = (
      "            if ((messageObject.isRoundVideo() || messageObject.isVideo()) && fragmentView != null && fragmentView.getParent() != null\n"
      "                    && (messageObject.getDialogId() == dialog_id || mergeDialogId != 0 && messageObject.getDialogId() == mergeDialogId)) {\n"
      "                if (!messageObject.isVoiceTranscriptionOpen()) {\n"),
+    # Owner, 2026-12-26 (task 169): a round video is not cut at 60 seconds. It
+    # is recorded up to 100 minutes, as a voice message of Telegram Desktop
+    # (history_view_voice_record_bar.cpp, kAudioVoiceMaxLength); the ring
+    # fills once a minute, and recording goes on after a pause at any length.
+    (ROUND_VIDEO_SESSION,
+     "    private static final long DEFAULT_MAXIMUM_DURATION_MS = 60_000L;\n",
+     "    private static final long DEFAULT_MAXIMUM_DURATION_MS = 6_000_000L; // pluma: no limit of a minute\n"),
+    (INSTANT_CAMERA_VIEW,
+     "        progressView.setProgress(duration / (float) info.getMaximumDurationMs());\n",
+     "        progressView.setProgress(duration % 60_000L / 60_000f); // pluma: once a minute\n"),
+    (INSTANT_CAMERA_VIEW,
+     "                        info.getRecordedDurationMs() / (float) info.getMaximumDurationMs()\n",
+     "                        info.getRecordedDurationMs() % 60_000L / 60_000f\n"),
+    (INSTANT_CAMERA_VIEW,
+     "            progressView.setProgress(durationMs / 60_000f);\n",
+     "            progressView.setProgress(durationMs % 60_000L / 60_000f);\n"),
+    (CHAT_ENTER_VIEW,
+     "            float hidePause = hidePauseT.set(isInVideoMode && millisecondsRecorded >= 59_000);\n",
+     "            float hidePause = hidePauseT.set(isInVideoMode && millisecondsRecorded >= 5_999_000);\n"),
+    (CHAT_ENTER_VIEW,
+     "                if (t >= 59500 && !stoppedInternal) {\n",
+     "                if (t >= 5999500 && !stoppedInternal) { // pluma: RoundVideoSession's limit\n"),
 )
 
 
