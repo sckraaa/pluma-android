@@ -460,6 +460,7 @@ def patch(tree, c):
     sticker_sets(tree)
     saved_tags(tree)
     round_video(tree)
+    upload_stall(tree)
     cdn_https(tree, c)
     maps(tree)
     premium_stickers(tree)
@@ -7635,6 +7636,7 @@ def verify(tree, c):
     verify_sticker_sets(tree)
     verify_saved_tags(tree)
     verify_round_video(tree)
+    verify_upload_stall(tree)
     verify_cdn_https(tree, c)
     verify_maps(tree)
     verify_premium_stickers(tree)
@@ -7676,6 +7678,9 @@ def verify(tree, c):
 ROUND_VIDEO_SESSION = "TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoSession.java"
 INSTANT_CAMERA_VIEW = "TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView2.java"
 CHAT_ENTER_VIEW = "TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java"
+ROUND_VIDEO_CONTROLLER = "TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoCameraController.java"
+ROUND_VIDEO_CODEC = "TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoCodecRecorder.java"
+ROUND_VIDEO_PROGRESS = "TMessagesProj/src/main/java/org/telegram/ui/Components/RoundVideoProgressView.java"
 ROUND_VIDEO_EDITS = (
     (CHAT_ACTIVITY,
      "            if ((messageObject.isRoundVideo() || messageObject.isVideo()) && fragmentView != null && fragmentView.getParent() != null) {\n"
@@ -7687,20 +7692,167 @@ ROUND_VIDEO_EDITS = (
      "                if (!messageObject.isVoiceTranscriptionOpen()) {\n"),
     # Owner, 2026-12-26 (task 169): a round video is not cut at 60 seconds. It
     # is recorded up to 100 minutes, as a voice message of Telegram Desktop
-    # (history_view_voice_record_bar.cpp, kAudioVoiceMaxLength); the ring
-    # fills once a minute, and recording goes on after a pause at any length.
+    # (history_view_voice_record_bar.cpp, kAudioVoiceMaxLength), and goes on
+    # after a pause at any length.
     (ROUND_VIDEO_SESSION,
      "    private static final long DEFAULT_MAXIMUM_DURATION_MS = 60_000L;\n",
      "    private static final long DEFAULT_MAXIMUM_DURATION_MS = 6_000_000L; // pluma: no limit of a minute\n"),
     (INSTANT_CAMERA_VIEW,
      "        progressView.setProgress(duration / (float) info.getMaximumDurationMs());\n",
-     "        progressView.setProgress(duration % 60_000L / 60_000f); // pluma: once a minute\n"),
+     "        progressView.setRecording(true, session == null ? 0f : session.getAudioLevel()); // pluma: the contour of the voice\n"),
     (INSTANT_CAMERA_VIEW,
-     "                        info.getRecordedDurationMs() / (float) info.getMaximumDurationMs()\n",
-     "                        info.getRecordedDurationMs() % 60_000L / 60_000f\n"),
+     "                progressView.setProgress(\n"
+     "                        info.getRecordedDurationMs() / (float) info.getMaximumDurationMs()\n"
+     "                );\n",
+     "                progressView.setRecording(false, 0f); // pluma: the waves lie down\n"),
+    (INSTANT_CAMERA_VIEW, "        progressView.setProgress(0f);\n", "        progressView.setRecording(false, 0f); // pluma: not yet\n"),
+    (INSTANT_CAMERA_VIEW,
+     "        progressView = new RoundVideoProgressView(context);\n",
+     "        progressView = new RoundVideoProgressView(context);\n"
+     "        cameraContainer.setClipChildren(false); // pluma: the contour goes past the view\n"
+     "        setClipChildren(false);\n"),
     (INSTANT_CAMERA_VIEW,
      "            progressView.setProgress(durationMs / 60_000f);\n",
-     "            progressView.setProgress(durationMs % 60_000L / 60_000f);\n"),
+     "            progressView.setRecording(false, 0f); // pluma: the preview\n"),
+    (ROUND_VIDEO_SESSION,
+     "    private final RoundVideoCameraController cameraController;\n",
+     "    private final RoundVideoCameraController cameraController;\n\n"
+     "    // pluma: how loud the microphone hears now, 0..1\n"
+     "    public float getAudioLevel() {\n        return cameraController.getAudioLevel();\n    }\n"),
+    (ROUND_VIDEO_CONTROLLER,
+     "    private RoundVideoCodecRecorder recorder;\n",
+     "    private volatile RoundVideoCodecRecorder recorder;\n\n"
+     "    float getAudioLevel() { // pluma\n"
+     "        RoundVideoCodecRecorder current = recorder;\n"
+     "        return current == null ? 0f : current.audioLevel;\n    }\n\n"),
+    (ROUND_VIDEO_CODEC,
+     "    private AudioRecord audioRecord;\n",
+     """    private AudioRecord audioRecord;
+    // pluma: the loudness of the last piece of sound: 0 at -45 dB and below, 1 at -12 dB and above.
+    volatile float audioLevel;
+
+    private static float levelOf(ByteBuffer buffer, int bytes) {
+        java.nio.ShortBuffer samples = buffer.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
+        int count = Math.min(bytes / 2, samples.remaining());
+        if (count == 0) {
+            return 0f;
+        }
+        double sum = 0;
+        for (int a = 0; a < count; a++) {
+            double value = samples.get(a) / 32768.0;
+            sum += value * value;
+        }
+        double decibels = 10 * Math.log10(Math.max(1e-10, sum / count));
+        return (float) Math.max(0, Math.min(1, (decibels + 45) / 33));
+    }
+"""),
+    (ROUND_VIDEO_CODEC,
+     "                int framesRead = bytesRead / AUDIO_BYTES_PER_FRAME;\n",
+     "                audioLevel = levelOf(buffer, bytesRead); // pluma\n"
+     "                int framesRead = bytesRead / AUDIO_BYTES_PER_FRAME;\n"),
+    # The living contour (owner, 2026-12-27, task 170) in place of the ring that
+    # counted a minute: two soft waves around the circle grow with the voice, a
+    # thin ring stays; on a pause the waves lie down. One formula in the five
+    # clients, in units of 1/166 of the circle's radius.
+    (ROUND_VIDEO_PROGRESS,
+     "    private float progress;\n",
+     """    // pluma: the living contour.
+    private static final int CONTOUR_POINTS = 96;
+    private final Paint wavePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.Path wavePath = new android.graphics.Path();
+    private boolean recording;
+    private float targetLevel;
+    private float level;
+    private float live;
+    private float time;
+    private long lastFrame;
+"""),
+    (ROUND_VIDEO_PROGRESS,
+     """    /** Sets normalized recorded progress. */
+    public void setProgress(float progress) {
+        float value = clamp(progress, 0f, 1f);
+        if (this.progress == value) return;
+        this.progress = value;
+        invalidate();
+    }
+""",
+     """    /** Sets whether the camera records now and how loud the voice is, 0..1. */
+    public void setRecording(boolean recording, float level) {
+        this.recording = recording;
+        targetLevel = recording ? clamp(level, 0f, 1f) : 0f;
+        invalidate();
+    }
+
+    private void step() {
+        long now = android.os.SystemClock.uptimeMillis();
+        float dt = lastFrame == 0 ? 0f : Math.min(0.05f, (now - lastFrame) / 1000f);
+        lastFrame = now;
+        level += (targetLevel - level) * Math.min(1f, dt * (targetLevel > level ? 14f : 5f));
+        live += ((recording ? 1f : 0f) - live) * Math.min(1f, dt * 6f);
+        time += dt * live;
+        if (recording || live > 0.01f) {
+            postInvalidateOnAnimation();
+        } else {
+            live = 0f;
+            lastFrame = 0;
+        }
+    }
+
+    private void drawWave(Canvas canvas, float radius, float amplitude, float phase, float alpha) {
+        float cx = getWidth() * 0.5f;
+        float cy = getHeight() * 0.5f;
+        wavePath.rewind();
+        for (int a = 0; a < CONTOUR_POINTS; a++) {
+            double angle = a * 2 * Math.PI / CONTOUR_POINTS;
+            double wave = Math.sin(angle * 3 + phase)
+                    + 0.7 * Math.sin(angle * 5 - phase * 1.3)
+                    + 0.5 * Math.sin(angle * 2 + phase * 0.7);
+            double r = radius + amplitude * (1 + wave * 0.42);
+            float x = (float) (cx + Math.cos(angle) * r);
+            float y = (float) (cy + Math.sin(angle) * r);
+            if (a == 0) wavePath.moveTo(x, y);
+            else wavePath.lineTo(x, y);
+        }
+        wavePath.close();
+        wavePaint.setColor(org.telegram.ui.ActionBar.Theme.isCurrentThemeDark() ? 0xff9dbb9f : 0xff5b7a5e);
+        wavePaint.setAlpha(Math.round(progressPaint.getAlpha() * alpha));
+        canvas.drawPath(wavePath, wavePaint);
+    }
+"""),
+    (ROUND_VIDEO_PROGRESS,
+     """        super.dispatchDraw(canvas);
+        arcBounds.set(
+                ringInset,
+                ringInset,
+                getWidth() - ringInset,
+                getHeight() - ringInset
+        );
+        canvas.drawOval(arcBounds, backgroundPaint);
+        canvas.drawArc(arcBounds, -90f, progress * 360f, false, progressPaint);
+""",
+     """        step();
+        int visible = progressPaint.getAlpha();
+        float radius = getWidth() * 0.5f - AndroidUtilities.dp(14);
+        float unit = radius / 166f;
+        if (visible > 0 && live > 0.01f && !org.telegram.messenger.LiteMode.isPowerSaverApplied()) {
+            float loud = (float) Math.sqrt(level);
+            drawWave(canvas, radius + unit, (4.5f + 9f * loud) * live * unit, time * 1.1f, 0.3f);
+            drawWave(canvas, radius + unit, (2.8f + 5.2f * loud) * live * unit, 2f - time * 1.5f, 0.45f);
+        }
+        super.dispatchDraw(canvas);
+        if (visible > 0) {
+            float ring = getWidth() * 0.5f - radius - unit;
+            arcBounds.set(ring, ring, getWidth() - ring, getHeight() - ring);
+            wavePaint.setColor(org.telegram.ui.ActionBar.Theme.isCurrentThemeDark() ? 0xffb2ceb4 : 0xff6f8f72);
+            wavePaint.setAlpha(Math.round(visible * (0.45f + 0.55f * live)));
+            wavePaint.setStyle(Paint.Style.STROKE);
+            wavePaint.setStrokeWidth(strokeWidth);
+            canvas.drawOval(arcBounds, wavePaint);
+            wavePaint.setStyle(Paint.Style.FILL);
+        }
+"""),
+    (ROUND_VIDEO_PROGRESS, "    private final float ringInset;\n", ""),
+    (ROUND_VIDEO_PROGRESS, "        ringInset = AndroidUtilities.dp(5) + strokeWidth * 0.5f;\n", ""),
     (CHAT_ENTER_VIEW,
      "            float hidePause = hidePauseT.set(isInVideoMode && millisecondsRecorded >= 59_000);\n",
      "            float hidePause = hidePauseT.set(isInVideoMode && millisecondsRecorded >= 5_999_000);\n"),
@@ -7718,8 +7870,221 @@ def round_video(tree):
 def verify_round_video(tree):
     for rel, old, new in ROUND_VIDEO_EDITS:
         text = tree.read(rel)
-        if text.count(new) != 1 or old in text:
+        rest = text.replace(new, "") if new else text
+        if new and text.count(new) != 1 or old in rest:
             raise PatchError(f"{rel}: the round video edit is not there")
+
+# --- uploads over a connection that stalled --------------------------------------
+# Owner, 2026-12-27 (task 170): a round video of 12.8 MB sent 94 of its 99
+# parts in 17 seconds; the last five waited two minutes on the one connection
+# of eight that stalled. tgnet gives an upload connection 25 seconds without an
+# event before it opens it again (Connection.cpp, connect), as long again for
+# every attempt that fails, and a part stays with its connection all that time.
+# A part goes again on another connection when its own has answered nothing for
+# UPLOAD_STALL_IDLE_MS while another is idle, or for UPLOAD_STALL_MS while the
+# others answered many parts, twice as long after each move: a link that is slow
+# for all of them moves little. The server takes a part twice (the later one replaces it). The parts
+# of a secret chat are encrypted one after another and stay as they are.
+FILE_UPLOAD = "TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java"
+UPLOAD_STALL_EDITS = (
+    (FILE_UPLOAD,
+     "    private int uploadChunkSize = 64 * 1024;\n",
+     """    private int uploadChunkSize = 64 * 1024;
+    // pluma: the parts in flight, to send again those of a connection that stalled.
+    private static final long UPLOAD_STALL_MS = 15_000;
+    private static final long UPLOAD_STALL_IDLE_MS = 6_000;
+    private static final long UPLOAD_STALL_CHECK_MS = 2_000;
+    private static final class SentPart {
+        int part;
+        long offset;
+        int bytes;
+        int connection;
+        long time;
+        int moves;
+        int answersBefore;
+    }
+    private final SparseArray<SentPart> sentParts = new SparseArray<>();
+    private final long[] lastAnswers = new long[ConnectionsManager.UploadConnectionsCountPremium];
+    private int answersCount;
+"""),
+    (FILE_UPLOAD,
+     """                startUploadRequest();
+            }
+            startUploadRequests();
+        });
+    }
+""",
+     """                startUploadRequest();
+            }
+            startUploadRequests();
+            Utilities.stageQueue.postRunnable(this::moveStalledParts, UPLOAD_STALL_CHECK_MS);
+        });
+    }
+
+    // pluma: see sentParts.
+    private void moveStalledParts() {
+        if (state != 1) {
+            return;
+        }
+        if (!isEncrypted && !slowNetwork && stream != null) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            ArrayList<Integer> stalled = new ArrayList<>();
+            for (int a = 0; a < sentParts.size(); a++) {
+                SentPart sent = sentParts.valueAt(a);
+                long quiet = now - Math.max(sent.time, lastAnswers[sent.connection]);
+                int instead = connectionInsteadOf(sent);
+                if (instead < 0) {
+                    continue;
+                }
+                long limit = uploadRequestsPerConnection[instead] == 0 ? UPLOAD_STALL_IDLE_MS : UPLOAD_STALL_MS;
+                if (quiet >= limit << Math.min(sent.moves, 3)) {
+                    stalled.add(sentParts.keyAt(a));
+                }
+            }
+            for (int num : stalled) {
+                moveStalledPart(num, sentParts.get(num));
+                if (state != 1) {
+                    return;
+                }
+            }
+        }
+        Utilities.stageQueue.postRunnable(this::moveStalledParts, UPLOAD_STALL_CHECK_MS);
+    }
+
+    private int connectionInsteadOf(SentPart sent) {
+        boolean othersGoOn = answersCount - sent.answersBefore >= uploadConnectionsCount * 2;
+        int best = -1;
+        for (int a = 0; a < uploadConnectionsCount; a++) {
+            if (a == sent.connection || uploadRequestsPerConnection[a] != 0 && !othersGoOn) {
+                continue;
+            }
+            if (best < 0 || uploadRequestsPerConnection[a] < uploadRequestsPerConnection[best]
+                    || uploadRequestsPerConnection[a] == uploadRequestsPerConnection[best] && lastAnswers[a] > lastAnswers[best]) {
+                best = a;
+            }
+        }
+        return best;
+    }
+
+    private void moveStalledPart(int num, SentPart sent) {
+        int connection = connectionInsteadOf(sent);
+        if (connection < 0) {
+            return;
+        }
+        byte[] bytes = new byte[sent.bytes];
+        try {
+            long position = stream.getFilePointer();
+            stream.seek(sent.offset);
+            stream.readFully(bytes);
+            stream.seek(position);
+        } catch (Exception e) {
+            FileLog.e(e);
+            state = 4;
+            delegate.didFailedUploadingFile(this);
+            cleanup();
+            return;
+        }
+        int token = requestTokens.get(num);
+        if (token != 0) {
+            ConnectionsManager.getInstance(currentAccount).cancelRequest(token, false);
+            AndroidUtilities.runOnUIThread(() -> uiRequestTokens.remove((Integer) token));
+        }
+        requestTokens.delete(num);
+        sentParts.delete(num);
+        uploadRequestsPerConnection[sent.connection]--;
+        if (BuildVars.LOGS_ENABLED) {
+            FileLog.d("debug_uploading: part " + sent.part + " moves from the stalled connection " + sent.connection + " to " + connection);
+        }
+        final TLObject request;
+        try {
+            NativeByteBuffer buffer = new NativeByteBuffer(sent.bytes);
+            buffer.writeBytes(bytes);
+            if (isBigFile) {
+                TLRPC.TL_upload_saveBigFilePart req = new TLRPC.TL_upload_saveBigFilePart();
+                req.file_part = sent.part;
+                req.file_id = currentFileId;
+                req.file_total_parts = estimatedSize != 0 ? -1 : totalPartsCount;
+                req.bytes = buffer;
+                request = req;
+            } else {
+                TLRPC.TL_upload_saveFilePart req = new TLRPC.TL_upload_saveFilePart();
+                req.file_part = sent.part;
+                req.file_id = currentFileId;
+                req.bytes = buffer;
+                request = req;
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+            state = 4;
+            delegate.didFailedUploadingFile(this);
+            cleanup();
+            return;
+        }
+        sendPart(request, sent.part, sent.offset, sent.bytes, null, connection, sent.moves + 1);
+    }
+"""),
+    (FILE_UPLOAD,
+     "                Arrays.fill(uploadRequestsPerConnection, 0);\n",
+     "                Arrays.fill(uploadRequestsPerConnection, 0);\n"
+     "                sentParts.clear(); // pluma\n"),
+    (FILE_UPLOAD,
+     "        final byte[] currentRequestIv;\n        try {\n",
+     "        final byte[] currentRequestIv;\n        final long currentRequestFileOffset; // pluma\n        try {\n"),
+    (FILE_UPLOAD,
+     "            if (currentRequestBytes == -1) {\n                return;\n            }\n",
+     "            if (currentRequestBytes == -1) {\n                return;\n            }\n"
+     "            currentRequestFileOffset = stream.getFilePointer() - currentRequestBytes;\n"),
+    (FILE_UPLOAD,
+     "        currentUploadRequetsCount++;\n        final int requestNumFinal = requestNum++;\n",
+     """        currentUploadRequetsCount++;
+        sendPart(finalRequest, currentRequestPartNum, currentRequestFileOffset, currentRequestBytes, currentRequestIv, -1, 0);
+    }
+
+    // pluma: a part on the connection named, or (-1) on the one upstream chooses.
+    private void sendPart(final TLObject finalRequest, final int currentRequestPartNum, final long fileOffset, final int currentRequestBytes, final byte[] currentRequestIv, final int connection, final int moves) {
+        final int requestNumFinal = requestNum++;
+"""),
+    (FILE_UPLOAD,
+     "            int connectionNum = requestNumFinal % uploadConnectionsCount;\n            for (int a = 1; a < uploadConnectionsCount; a++) {\n",
+     "            int connectionNum = connection >= 0 ? connection : requestNumFinal % uploadConnectionsCount;\n"
+     "            for (int a = 1; connection < 0 && a < uploadConnectionsCount; a++) {\n"),
+    (FILE_UPLOAD,
+     "        uploadRequestsPerConnection[requestConnectionNum]++;\n",
+     """        uploadRequestsPerConnection[requestConnectionNum]++;
+        final SentPart sent = new SentPart();
+        sent.part = currentRequestPartNum;
+        sent.offset = fileOffset;
+        sent.bytes = currentRequestBytes;
+        sent.connection = requestConnectionNum;
+        sent.time = android.os.SystemClock.elapsedRealtime();
+        sent.moves = moves;
+        sent.answersBefore = answersCount;
+        sentParts.put(requestNumFinal, sent);
+"""),
+    (FILE_UPLOAD,
+     "            uploadRequestsPerConnection[requestConnectionNum]--;\n            if (BuildVars.LOGS_ENABLED) {\n",
+     """            if (sentParts.get(requestNumFinal) != sent) {
+                return; // pluma: the part was sent again on another connection
+            }
+            sentParts.delete(requestNumFinal);
+            lastAnswers[requestConnectionNum] = android.os.SystemClock.elapsedRealtime();
+            answersCount++;
+            uploadRequestsPerConnection[requestConnectionNum]--;
+            if (BuildVars.LOGS_ENABLED) {
+"""),
+)
+
+
+def upload_stall(tree):
+    for rel, old, new in UPLOAD_STALL_EDITS:
+        tree.replace(rel, old, new)
+
+
+def verify_upload_stall(tree):
+    for rel, old, new in UPLOAD_STALL_EDITS:
+        if tree.read(rel).count(new) != 1:
+            raise PatchError(f"{rel}: a stalled upload still waits for its connection ({new.strip()[:60]!r})")
+
 
 # --- Premium for everyone -----------------------------------------------------
 # Task 071 (ADR 0041): every user has Premium and every boost-gated feature is
