@@ -1625,11 +1625,13 @@ class RoundVideoTest(unittest.TestCase):
             self.assertIn("&& (messageObject.getDialogId() == dialog_id || mergeDialogId != 0 "
                           "&& messageObject.getDialogId() == mergeDialogId)) {\n", text)
             # No limit of a minute, in the recorder nor in the chat's timer; the
-            # ring counts minutes.
+            # contour shows the voice, not the time.
             self.assertIn("DEFAULT_MAXIMUM_DURATION_MS = 6_000_000L;", tree.read(patch.ROUND_VIDEO_SESSION))
             self.assertNotIn("59_000)", tree.read(patch.CHAT_ENTER_VIEW))
             self.assertNotIn(">= 59500", tree.read(patch.CHAT_ENTER_VIEW))
-            self.assertEqual(tree.read(patch.INSTANT_CAMERA_VIEW).count("% 60_000L / 60_000f"), 3)
+            view = tree.read(patch.INSTANT_CAMERA_VIEW)
+            self.assertEqual((view.count("setRecording("), view.count("setProgress(")), (4, 0))
+            self.assertNotIn("ringInset", tree.read(patch.ROUND_VIDEO_PROGRESS))
             # A second run finds no upstream text.
             with self.assertRaises(patch.PatchError):
                 patch.round_video(tree)
@@ -1640,6 +1642,28 @@ class RoundVideoTest(unittest.TestCase):
             tree = self.tree(pathlib.Path(d), upstream.replace("fragmentView != null", "fragmentView  != null"))
             with self.assertRaisesRegex(patch.PatchError, "0 occurrences"):
                 patch.round_video(tree)
+
+
+class UploadStallTest(unittest.TestCase):
+    """The parts of a connection that stalled go on another one."""
+
+    def test_patch_and_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / patch.FILE_UPLOAD).parent.mkdir(parents=True)
+            (root / patch.FILE_UPLOAD).write_text(
+                "class X {\n" + "        x();\n".join(old for _, old, _ in patch.UPLOAD_STALL_EDITS) + "}\n", encoding="utf-8")
+            (root / "TMessagesProj").mkdir(exist_ok=True)
+            tree = patch.Tree(root)
+            with self.assertRaisesRegex(patch.PatchError, "still waits"):
+                patch.verify_upload_stall(tree)
+            patch.upload_stall(tree)
+            patch.verify_upload_stall(tree)
+            text = tree.read(patch.FILE_UPLOAD)
+            # A late answer of a part that moved is dropped before it is counted.
+            self.assertLess(text.index("if (sentParts.get(requestNumFinal) != sent) {"),
+                            text.index("answersCount++;"))
+            self.assertIn("!isEncrypted && !slowNetwork", text)
 
 
 class PremiumForEveryoneTest(unittest.TestCase):
